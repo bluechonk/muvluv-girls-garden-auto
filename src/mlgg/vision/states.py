@@ -1,25 +1,48 @@
-"""页面状态识别：只看颜色区域占比，不依赖 OCR 与模板。
+"""页面状态识别：以文字指纹为主判据，颜色特征做粗分与兜底。
 
-设计依据来自对 8 张实测截图的特征统计（见 .tmp/analyze_states*.py）：
-  页面        右上UI蓝  顶带暗蓝  顶带白   右下粉
-  战斗         0.42     0.87    0.013    0.001
-  路线选择      0.02     0.60~0.64 0.07   0.266
-  遗物选择      0.00     0.69    0.036    0.000
-  迷宫探索      0.09     0.00    0.186    0.003
-  关卡准备      0.08     0.00    0.219    0.274
-  VICTORY      0.00     0.00    0.501    0.281
+为什么文字为主：颜色特征在不同页面间严重重叠。实测 37 张截图的特征矩阵，
+battle 的 top_dark_blue 落在 0.00~0.86，route 落在 0.60~0.85，几乎被完全包含；
+靠颜色判页的一致率只有 20/37（54%）。而文字指纹区分度极高：
 
-判别顺序按特征强度从强到弱，先判最容易区分的，避免边界模糊导致误判。
+  页面        左上角标题        中上大字        右上 HUD              右下按钮
+  遗物选择    进度, 3/5         遗物选择        206(龙宫矿)           —
+  路线选择    进度, 2/5         路线选择        89                    路线选择
+  战斗        —                 —               TURN/SKIP/X3/QUEST    —
+  调装        调装              —               306                   完成
+  迷宫探索    迷宫探索          —               20,477                招募/商店
+  召唤外援    进度              请选择…外援属性  342                   离开
+
+OCR 噪声要正视：「进度」在单独小 ROI 里只读到「度」，全图 OCR 才读得全；
+「VICTORY」被读成「TUF」；「SELECT」被读成「VSELECTV」。
+所以关键词一律用「包含」而不是相等，且优先挑不会被装饰线干扰的中文字。
+
+性能：一次全图 OCR 约 1.0~1.5 秒，比分区域多次 OCR 快 4 倍
+（实测分 4 次 ROI 要 4.2 秒，那是识别不稳的直接原因）。
+所以每轮只 OCR 一次，各判据从同一批结果里按坐标取用。
+
 颜色一律用色相+饱和度+亮度，不用固定 RGB：战斗场景光照会让 SKIP 按钮从
 (108,191,235) 变到 (13,140,196)，写死 RGB 必然失效。
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 
 from mlgg.vision.detect import Frame
+
+
+# 文字区域（归一化 x0, x1, y0, y1）。按实测 OCR 块中心位置定的。
+ZONES = {
+    "title": (0.02, 0.35, 0.01, 0.10),   # 左上角页面标题
+    "cave": (0.30, 0.72, 0.00, 0.14),    # 迷宫分支页的中上大字
+    "hud": (0.70, 1.00, 0.00, 0.10),     # 右上 HUD：TURN / SKIP / 资源数值
+    "action": (0.78, 1.00, 0.86, 1.00),  # 右下主按钮
+}
+
+# 进度标记「x/5」这类分数，遗物/路线/外援页都有
+_PROGRESS_RE = re.compile(r"\d+\s*/\s*\d+")
 
 
 class Page(str, Enum):
@@ -45,6 +68,41 @@ class Page(str, Enum):
     LOADING = "loading"
     UNKNOWN = "unknown"
 
+
+# ---------------------------------------------------------------- 文字指纹
+
+# 文字规则分两组，按页面底色分层——这是被实测逼出来的：
+# 「商店」既可能是首页的商店 tab（浅色页），也可能是迷宫中途的商店（暗蓝页），
+# 放进同一张表里无论怎么排顺序都会判错其中一个。
+
+# 跨底色通用：这些特征只可能出现在特定页面
+TEXT_RULES_ALWAYS: tuple[tuple[Page, str, tuple[str, ...]], ...] = (
+    # 右上 HUD 有回合数或跳过按钮，只可能是战斗
+    (Page.BATTLE, "hud", ("TURN", "SKIP", "X3", "X10", "X2")),
+    # 迷宫分支页的中上大字
+    (Page.RELIC, "cave", ("遗物",)),
+    (Page.ROUTE, "cave", ("路线",)),
+    # 确认类弹窗的主按钮
+    (Page.POPUP, "action", ("确定", "取消")),
+    # 这两个词只可能出现在迷宫内，浅色导航页不会有，所以跨底色通用
+    (Page.SUPPORT, "title", ("召唤", "外援", "支援", "助战", "编入",
+                             "HELPER", "SUPPORT")),
+    (Page.EVENT, "title", ("事件", "EVENT", "遭遇", "抉择")),
+)
+
+# 仅浅色页面适用：左上角是导航页标题
+TEXT_RULES_LIGHT: tuple[tuple[Page, str, tuple[str, ...]], ...] = (
+    (Page.SHOP, "title", ("调装",)),
+    (Page.MAZE_HOME, "title", ("迷宫探索",)),
+    # 「关卡准备」必须早于「关卡」，否则被抢先
+    (Page.STAGE_PREP, "title", ("关卡准备", "准备")),
+    (Page.STAGE_MENU, "title", ("关卡",)),
+    (Page.HOME, "title", ("指挥官", "RANK", "商店", "道具", "学员",
+                          "招募", "社团", "剧情", "编队", "宿舍")),
+)
+
+# 右下只有「离开」可点的两类页面（用户规则：一律离开，不选不买）
+LEAVE_TEXTS = ("离开", "離開", "LEAVE", "EXIT")
 
 # 左上角标题区域（归一化），各页面标题文字在此
 TITLE_ROI = (0.03, 0.01, 0.35, 0.09)
@@ -74,7 +132,73 @@ ROUTE_TITLES = ("路线", "SELECT ROUTE", "SELECTROUTE")
 
 # 右下角按钮文字区（归一化）。召唤外援页与中途商店页都只有「离开」可点。
 LEAVE_ROI = (0.80, 0.88, 1.0, 0.98)
-LEAVE_TEXTS = ("离开", "離開", "LEAVE", "EXIT")
+
+
+def read_zones(frame: Frame) -> dict[str, str]:
+    """一次全图 OCR，按坐标把文字分到各区域。
+
+    为什么不是每个区域单独 OCR：实测分 4 次 ROI 共 4.2 秒，
+    一次全图只要 1.0~1.5 秒，差 4 倍。而且小 ROI 裁剪会切掉上下文，
+    「进度」在单独 ROI 里只读到「度」，全图能读全。
+
+    返回 {"title": "...", "cave": "...", "hud": "...", "action": "..."}，
+    OCR 不可用时返回全空，调用方会退回颜色判据。
+    """
+    empty = {k: "" for k in ZONES}
+    try:
+        from mlgg.vision import ocr
+
+        boxes = ocr.read_items(frame)
+    except Exception:  # noqa: BLE001 - OCR 是可选依赖，装不上时退回颜色判据
+        return empty
+    if not boxes:
+        return empty
+
+    W, H = frame.width, frame.height
+    parts: dict[str, list[str]] = {k: [] for k in ZONES}
+    for b in boxes:
+        nx, ny = b.cx / W, b.cy / H
+        for name, (x0, x1, y0, y1) in ZONES.items():
+            if x0 <= nx <= x1 and y0 <= ny <= y1:
+                parts[name].append(b.text)
+                break
+    return {k: "".join(v) for k, v in parts.items()}
+
+
+def match_text_page(zones: dict[str, str], light_page: bool) -> Page | None:
+    """按文字指纹判页。命中返回 Page，全都不中返回 None。
+
+    light_page 决定用哪组规则：浅色页面才认导航页标题，
+    暗蓝页面（迷宫内）不认——否则迷宫中途的「商店」会被认成首页。
+    顺序即优先级，越具体的越靠前。
+    """
+    rules = TEXT_RULES_LIGHT if light_page else ()
+    for table in (TEXT_RULES_ALWAYS, rules):
+        for page, zone, keys in table:
+            text = zones.get(zone, "")
+            if not text:
+                continue
+            upper = text.upper()
+            if any(k in text or k in upper for k in keys):
+                return page
+    # 迷宫内的两类「只能离开」页面：召唤外援 / 中途商店。
+    # 实测它们的说明文字位置各异，唯一稳定的是右下「离开」按钮。
+    action = zones.get("action", "")
+    if action and any(k in action for k in LEAVE_TEXTS):
+        title = zones.get("title", "")
+        if any(k in title for k in MID_SHOP_TITLES):
+            return Page.MID_SHOP
+        return Page.SUPPORT
+    return None
+
+
+def has_progress_marker(zones: dict[str, str]) -> bool:
+    """左上角是否有「x/5」进度标记。
+
+    遗物 / 路线 / 外援这些迷宫内分支页都有，用来在文字判据落空时
+    区分「在迷宫分支页」和「战斗场景」。
+    """
+    return bool(_PROGRESS_RE.search(zones.get("title", "")))
 
 
 def read_cave_title(frame: Frame) -> str:
@@ -278,11 +402,33 @@ def find_close_x(frame: Frame) -> tuple[float, float] | None:
             if r > 210 and g > 210 and b > 210:
                 mask[base + x] = 1
 
+    # 积分图：滑窗统计白像素数从 O(size^2) 降到 O(1)。
+    # 之前 5 个尺寸 × 78 × 40 = 1.5 万次全窗口打分，实测 1960ms，
+    # 比 OCR 还慢。先用白像素总数粗筛掉绝大多数窗口，再细打分。
+    Hm = yb + 1
+    integral = [0] * ((W + 1) * (Hm + 2))
+    for y in range(ya, Hm):
+        row_acc = 0
+        base = y * W
+        cur = (y + 1) * (W + 1)
+        prev = y * (W + 1)
+        for x in range(W):
+            row_acc += mask[base + x]
+            integral[cur + x + 1] = integral[prev + x + 1] + row_acc
+
+    def box_white(x0: int, y0: int, x1: int, y1: int) -> int:
+        return (integral[y1 * (W + 1) + x1] - integral[y0 * (W + 1) + x1]
+                - integral[y1 * (W + 1) + x0] + integral[y0 * (W + 1) + x0])
+
     best: tuple[int, int, int] | None = None
     for size in (30, 32, 34, 36, 38):
         half = size // 2
+        # X 的两条臂约 2*size*4 个白像素，少于这个数一半就不可能是 X
+        min_white = size * 3
         for cy in range(ya + half, yb - half, 2):
             for cx in range(xa + half, xb - half, 2):
+                if box_white(cx - half, cy - half, cx + half, cy + half) < min_white:
+                    continue
                 score = _x_score(mask, W, cx, cy, size)
                 if score > 0 and (best is None or score > best[0]):
                     best = (score, cx, cy)
@@ -410,123 +556,89 @@ def features(frame: Frame) -> Features:
 
 
 def classify(frame: Frame) -> tuple[Page, Features]:
-    """判定当前页面。阈值取自实测语料，留足间隔避免临界抖动。
+    """判定当前页面：文字指纹优先，颜色特征兜底。
 
-    颜色特征先跑一遍，能定的直接返回；定不下来（暗蓝底、且不在已知暗蓝页的
-    判别区间）时再用 OCR 读右上角 TURN 回合数确认是否战斗。
+    顺序是有依据的，不能随便调：
+
+    1. 整屏全白 -> LOADING。这是白屏/加载过场，OCR 读不出东西。
+    2. 「确认」类弹窗（顶部蓝条 + 底部粉按钮）。必须早于加载判据，
+       否则它没有标题栏会被当成加载插画，循环只等待不处理。
+    3. 右上角有 X 的浮层。有 X 就一定能关，比任何颜色特征都硬。
+    4. 文字指纹。这一步是主力——实测颜色判页只有 54% 一致率，
+       而文字指纹几乎每页都能唯一定位。
+    5. 颜色兜底。文字读不到时（OCR 挂掉、极端遮挡）才走这里。
+
+    第 5 步的默认值是「等待」而不是猜一个页面去点：猜错会对着错的
+    按钮空转，而等待最差只是慢一轮。实测战斗开场动画被猜成遗物页后，
+    对着战斗画面连点第一张卡的位置，一路空转到卡死。
     """
     f = features(frame)
 
-    # 整屏几乎全白：加载过场，或窗口被白色界面遮挡。必须单独判，否则会误判成探索页
+    # 1. 整屏白：加载过场或窗口被白色界面遮挡
     if f.full_white > 0.85:
         return Page.LOADING, f
 
-    # 「确认」类弹窗：顶部蓝条 + 底部粉色主按钮。
-    # 必须排在加载插画判断之前——这类弹窗盖住底层页面后没有标题栏和导航栏，
-    # 会被加载插画判据吃掉，导致循环只等待不处理（实测卡住 15 次轮询）。
+    # 2. 「确认」类弹窗：顶部蓝条 + 底部粉色主按钮
     if f.dialog_bar > 0.5 and f.dialog_btn > 0.3:
         return Page.POPUP, f
 
-    # 带右上角 X 的浮层弹窗（限时商店、公告、活动提示等）。
-    # 这类弹窗盖住整页后同样没有标题栏和导航栏，会被下面的加载判据吃掉。
-    # 实测限时商店弹窗：title_bar=0.00 nav_bar=0.00 top_dark_blue=0.05，
-    # 三个条件全中加载插画判据，循环连等 15 次轮询、脱困后又立刻卡回来。
-    # 有 X 就一定是可关闭的浮层，这条判据比任何颜色特征都硬。
+    # 3. 带右上角 X 的浮层弹窗（限时商店、公告、活动提示等）
     if has_close_x(frame):
         return Page.POPUP, f
 
-    # 加载过场插画：整屏角色立绘，没有 UI 框架。
-    # 这类画面中央白度可能很高（浅色立绘），会被误判成弹窗，
-    # 但它没有左上标题栏、也没有底部导航栏，靠这两点区分。
-    # 注意必须排在暗蓝页判断之后：战斗/路线/遗物同样没有浅色 UI 框架，
-    # 放在前面会把它们全吞成加载态。
-    if f.title_bar < 0.08 and f.nav_bar < 0.25 and f.top_dark_blue < 0.15:
-        return Page.LOADING, f
-
-    # VICTORY 结算动画：中央白、右下整片白，但粉色大字还没浮现。
-    # 这一帧不适合任何操作，归为加载态让循环等待
-    if f.center_white > 0.55 and f.finish_btn > 0.8 and f.bottom_pink < 0.10:
-        return Page.LOADING, f
-
-    # 战斗：右上角 SKIP 按钮的 UI 蓝占比高。这只是快速通道——战斗场景光照
-    # 会让 SKIP 从亮青变深青，占比在 0.35~0.54 波动，光靠它会有漏判
+    # 4. 颜色强特征先定：这几页的特征不会和别的页重叠，
+    #    先返回能省掉一次 2 秒的 OCR。OCR 只留给真正需要读文字的分支页。
+    # VICTORY：顶部白底 + 右下粉色大字
+    if f.top_white > 0.35 and f.bottom_pink > 0.15:
+        return Page.VICTORY, f
+    # 调装：左侧 tab 色带多 + 右下完成钮 + 中央白色内容区
+    if f.left_band >= 8 and f.finish_btn > 0.5 and f.center_white > 0.4:
+        return Page.SHOP, f
+    # 战斗：右上角 SKIP 的 UI 蓝。占比在 0.35~0.54 波动，只当快速通道
     if f.top_ui_blue > 0.25:
         return Page.BATTLE, f
 
-    # VICTORY：大面积白底 + 顶部粉色大字
-    if f.top_white > 0.35 and f.bottom_pink > 0.15:
-        return Page.VICTORY, f
+    # 5. 文字指纹：一次全图 OCR，按区域取词匹配
+    zones = read_zones(frame)
+    # 暗蓝底说明在迷宫内，浅色说明在导航页
+    page = match_text_page(zones, light_page=f.top_dark_blue < 0.25)
+    if page is not None:
+        return page, f
 
-    # 调装页：左侧 tab 列的蓝色色带数高（实测 10~12）+ 右下「完成」按钮 + 中央白色内容区。
-    # 三个条件缺一不可：
-    #   - 游戏首页左侧是整块轮播广告位，色带只有 2~5
-    #   - 关卡页左侧大图边框也能凑出 7 条色带，但中央是彩色插画（cw≈0.23）
-    #   - 调装页中央是白色商品列表（cw≈0.52）
-    if f.left_band >= 8 and f.finish_btn > 0.5 and f.center_white > 0.4:
-        return Page.SHOP, f
+    # 5. 颜色兜底 —— 只在文字完全读不到时走到这里
+    # 加载过场插画：整屏立绘，没有标题栏也没有导航栏
+    if f.title_bar < 0.08 and f.nav_bar < 0.25 and f.top_dark_blue < 0.15:
+        # 有「x/5」进度标记说明是迷宫分支页而不是过场插画，
+        # 只是大字没读出来。交给下面的暗蓝分支按颜色分。
+        if not has_progress_marker(zones):
+            return Page.LOADING, f
 
-    # 游戏主界面的 tab 页（商店/道具/学员/招募等）：中心大片白，很像弹窗，
-    # 但底部有导航栏。实测商店页 center_white≈0.66，被判成 POPUP，
-    # 循环去点右上角——那里是主页/邮箱图标，点开一个关一个，无限循环。
-    # 有底部导航栏就说明是正常页面，绝不能当弹窗关。
-    if f.nav_bar > 0.35:
-        title = read_title(frame)
-        if any(k in title for k in NAV_PAGE_TITLES):
-            return Page.HOME, f
+    # VICTORY 结算动画：中央白、右下整片白，粉色大字还没浮现
+    if f.center_white > 0.55 and f.finish_btn > 0.8 and f.bottom_pink < 0.10:
+        return Page.LOADING, f
 
-    # 弹窗：中央大片白、底部无粉色主按钮、右下也不是纯白。
-    # VICTORY 结算页的动画阶段中央同样很白，但右下角会先整片变白（finish_btn≈1.0），
-    # 弹窗右下则保留背景内容（finish_btn≈0.3）。靠这一点避免把结算动画当成弹窗。
+    # 战斗快速通道：右上角 SKIP 的 UI 蓝占比高。战斗光照会让占比在
+    # 0.35~0.54 波动，光靠它有漏判，所以只当快速通道
+    if f.top_ui_blue > 0.25:
+        return Page.BATTLE, f
+
+    # 弹窗：中央大片白、底部无粉色主按钮、右下也不是纯白
     if f.center_white > 0.45 and f.bottom_pink < 0.10 and f.finish_btn < 0.8:
         return Page.POPUP, f
 
-    # 暗蓝底：战斗、遗物、路线、以及迷宫途中三个分支页都落在这里。
-    # 先用颜色粗分，但战斗页会因光照混进遗物/路线的特征区间，
-    # 所以这一档统一交给 OCR 复核。
+    # 暗蓝底：战斗、遗物、路线都落在这里，颜色上分不开
     if f.top_dark_blue >= 0.25:
-        # 路线选择右下有粉色确认按钮，遗物选择没有
-        guess = Page.ROUTE if f.bottom_pink > 0.15 else Page.RELIC
-        try:
-            from mlgg.vision import ocr
-
-            if ocr.is_battle(frame):
-                return Page.BATTLE, f
-        except Exception:  # noqa: BLE001,S110 - 有意降级，理由见下
-            # OCR 不可用时退回颜色判断，宁可漏判战斗也不误判成别的页
-            pass
-        # 右下角只有「离开」可点的页面：召唤外援 / 中途商店。
-        # 这条必须在标题判据之前——实测这两页的说明文字在画面中间，
-        # 左上角标题区是空的，靠标题永远认不出，会掉进遗物/路线分支空转。
-        if has_leave_button(frame):
-            title = read_title(frame)
-            if any(k in title or k in title.upper() for k in MID_SHOP_TITLES):
-                return Page.MID_SHOP, f
-            return Page.SUPPORT, f
-        # 遗物与路线的大字标题在画面中上（CAVE_TITLE_ROI），不在左上角。
-        # 之前只读左上角，战斗开场动画（3D 场景，两处标题都读不到）
-        # 会掉进 guess 被判成遗物，于是对着战斗画面连点第一张卡的位置。
-        cave = read_cave_title(frame)
-        cave_upper = cave.upper()
-        if any(k in cave or k in cave_upper for k in RELIC_TITLES):
-            return Page.RELIC, f
-        if any(k in cave or k in cave_upper for k in ROUTE_TITLES):
-            return Page.ROUTE, f
-        # 随机事件等其余分支页靠左上角标题
-        branch = classify_maze_branch(frame, read_title(frame))
-        if branch is not None:
-            return branch, f
-        # 两处标题都读不到：要么真是战斗开场动画，要么 OCR 挂了。
-        # 用卡片亮度区分——遗物/路线页有亮色卡片（center_white 0.055~0.06），
-        # 战斗场景是 3D 画面（实测 0.003）。
-        # 都够不上就判战斗让循环等待：战斗十几秒自己会结束，
-        # 而对着战斗画面乱点遗物卡位置只会空转到卡死。
+        # 有进度标记 = 迷宫分支页；有粉色确认按钮的是路线，否则遗物
+        if has_progress_marker(zones):
+            return (Page.ROUTE if f.bottom_pink > 0.15 else Page.RELIC), f
+        # 没进度标记也没读到文字：战斗场景或 OCR 挂了。
+        # 有亮色卡片才可能是遗物/路线（实测 0.055~0.06），
+        # 战斗场景只有 0.003。都够不上就判战斗等待。
         if f.center_white > 0.03:
-            return guess, f
+            return (Page.ROUTE if f.bottom_pink > 0.15 else Page.RELIC), f
         return Page.BATTLE, f
 
     # 非暗蓝底的常规页面
-    # 关卡准备与其余浅色页都有浅色顶栏，靠右下粉色按钮区分（准备页有探索按钮）
     if f.bottom_pink > 0.15:
         return Page.STAGE_PREP, f
-    # 首页 / 关卡菜单 / 迷宫探索页三者颜色特征重叠，交给标题 OCR 细分
     return classify_light_page(frame), f

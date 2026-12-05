@@ -69,14 +69,36 @@ class OcrStub:
         self.leave = leave
         self.cave = cave
 
+    def _boxes(self, frame):
+        """造出带坐标的文本块。位置要落进 states.ZONES 各区域内，
+        read_zones 才能按坐标把它们分对地方。"""
+        W, H = frame.width, frame.height
+        out = []
+        def put(nx, ny, text):
+            x, y = nx * W, ny * H
+            # read_zones 只用到 cx/cy，不必构造真的 TextBox，
+            # 也就不用把真 ocr 模块拉进来（它会加载 rapidocr 模型）
+            out.append(types.SimpleNamespace(text=text, cx=x, cy=y))
+        if self.title:
+            put(0.10, 0.05, self.title)
+        if self.cave:
+            put(0.50, 0.04, self.cave)
+        if self.battle:
+            put(0.85, 0.03, "TURN 01/10")
+        if self.leave:
+            put(0.90, 0.93, "离开")
+        return out
+
+    def _read_items(self, frame, roi=None):
+        boxes = self._boxes(frame)
+        if roi is None:
+            return boxes
+        x0, y0, x1, y1 = roi
+        return [b for b in boxes
+                if x0 <= b.cx / frame.width <= x1 and y0 <= b.cy / frame.height <= y1]
+
     def _read_text(self, frame, roi=None):
-        if roi == states.LEAVE_ROI:
-            return ["离开"] if self.leave else []
-        if roi == states.CAVE_TITLE_ROI:
-            return [self.cave] if self.cave else []
-        if roi == states.TITLE_ROI:
-            return [self.title] if self.title else []
-        return []
+        return [b.text for b in self._read_items(frame, roi)]
 
     def install(self) -> None:
         """把桩装到 sys.modules 和包属性两处。
@@ -88,6 +110,7 @@ class OcrStub:
 
         stub = types.ModuleType("mlgg.vision.ocr")
         stub.read_text = self._read_text
+        stub.read_items = self._read_items
         stub.is_battle = lambda frame: self.battle
         self._pkg = mlgg.vision
         self._prev = getattr(mlgg.vision, "ocr", None)
@@ -237,10 +260,10 @@ class ClassifyTest(unittest.TestCase):
 
     # ---------- 迷宫途中三个分支页面 ----------
 
-    def _dark_page(self, title: str, cave: str = "") -> states.Page:
-        """暗蓝底 + 指定标题：分支页面都落在这个区间。"""
+    def _dark_page(self, title: str, cave: str = "", leave: bool = False) -> states.Page:
+        """暗蓝底 + 指定标题：迷宫分支页都落在这个区间。"""
         frame = build(lambda nx, ny: DARK_BLUE)
-        page, _ = classify_with(frame, title=title, cave=cave)
+        page, _ = classify_with(frame, title=title, cave=cave, leave=leave)
         return page
 
     def test_support_page_by_title(self):
@@ -258,9 +281,14 @@ class ClassifyTest(unittest.TestCase):
             self.assertEqual(self._dark_page(title), states.Page.EVENT, title)
 
     def test_mid_shop_page_by_title(self):
-        """中途商店页：标题含「商店」「SHOP」等。用户规则是不消费直接离开。"""
+        """中途商店页：标题含商店字样 + 右下有「离开」。
+
+        「商店」二字在浅色首页 tab 上也会出现，所以暗蓝底时必须有
+        「离开」按钮才认中途商店——实测这一页确实只有「离开」可点。
+        """
         for title in ("商店", "SHOP", "补给"):
-            self.assertEqual(self._dark_page(title), states.Page.MID_SHOP, title)
+            self.assertEqual(
+                self._dark_page(title, leave=True), states.Page.MID_SHOP, title)
 
     def test_branch_page_falls_back_to_battle(self):
         """什么标题都读不到时判战斗（等待），不能瞎猜成分支页或遗物。
