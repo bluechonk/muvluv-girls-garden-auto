@@ -324,10 +324,12 @@ class Session:
         page: mlgg.vision.states.Page,
         timeout: float = ACTION_TIMEOUT,
     ) -> mlgg.vision.states.Page | None:
-        """点击并等页面变化；点了没反应就置前重点一次。
+        """点击并等页面变化；没反应就借前台补一次，点完立刻归还焦点。
 
-        默认先不置前，尽量不打断用户。只有第一次点击无效时才抢一次前台——
-        那种情况下不置前就一直卡着，代价更大。
+        游戏在后台时点击会被 Raw Input 丢弃，必须让它拿一次前台。
+        但不能长期占着——那正是「抢鼠标」。所以用 borrow_foreground：
+        记下用户当前在用的窗口，置前游戏，点一下，马上还回去。
+        游戏本来就在前台时整段跳过，零干扰。
 
         返回变化后的页面，仍没变化返回 None。
         """
@@ -337,10 +339,11 @@ class Session:
             return changed
         if not self.activate:
             return None
-        print("  点击无效，置前重试", flush=True)
-        self.ensure_foreground()
-        time.sleep(0.5)
-        self.click_norm(*pos)
+        with mlgg.core.window.borrow_foreground(self.hwnd) as borrowed:
+            if borrowed:
+                print("  游戏在后台，借前台补一次点击（焦点随即归还）", flush=True)
+                time.sleep(0.3)
+                self.click_norm(*pos)
         return self.wait_page_change(page, timeout)
 
     def click_norm_plain(self, nx: float, ny: float) -> None:

@@ -14,6 +14,7 @@ import argparse
 import ctypes
 import json
 import sys
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import asdict, dataclass, field
 
@@ -281,6 +282,37 @@ def activate(hwnd: int) -> None:
     finally:
         if attached:
             user32.AttachThreadInput(current_thread, target_thread, False)
+
+
+def foreground_hwnd() -> int:
+    """当前前台窗口句柄，无前台时返回 0。"""
+    return int(user32.GetForegroundWindow() or 0)
+
+
+@contextmanager
+def borrow_foreground(hwnd: int):
+    """临时把 hwnd 提到前台，退出时把焦点还给原来那个窗口。
+
+    为什么需要它：Unity New Input System 走 Raw Input，只认前台窗口，
+    后台窗口收到的 SendInput 会被直接丢弃。所以「点击生效」和「不抢焦点」
+    天生冲突——光标位置可以点完还原，输入焦点还原不了。
+
+    折中办法是把前台借过来用一下马上还：整个过程几十毫秒，用户既不会
+    看到窗口跳动，也不会丢失正在输入的焦点。游戏本来就在前台时不做任何事。
+
+    归还前再确认一次前台仍是游戏：期间用户可能已经自己切走了，
+    硬抢回来反而更扰民。
+    """
+    previous = foreground_hwnd()
+    if previous == hwnd:
+        yield False
+        return
+    activate(hwnd)
+    try:
+        yield True
+    finally:
+        if previous and foreground_hwnd() == hwnd:
+            activate(previous)
 
 
 def format_report(geo: WindowGeometry, dpi_mode: str) -> str:

@@ -235,3 +235,26 @@ after_next2.png / current.png → relic，after_relic1.png → route。
 
 **验证**：15 张真实截图回归全通过（battle / relic / route / support /
 maze_home / stage_prep / victory / shop / popup / stage_menu 各类）。
+
+## B17 修 B14 时引入了抢鼠标回归（用户反馈）
+
+**现象**：用户反馈「当前的方案一直在抢我鼠标」。长跑日志里
+`置前重试` 出现 21 次，即 21 次把游戏提到前台且不归还。
+
+**根因**：B14 的修复用了 `ensure_foreground()` —— 它只置前、不归还。
+为了解决「后台点击无效」，把「不抢焦点」这个硬需求破坏了。
+
+**技术事实**：Unity New Input System 走 Raw Input，只认前台窗口。
+所以「点击生效」和「不抢焦点」本质冲突。光标位置能靠点完还原解决，
+输入焦点还原不了。之前的实测结论「后台运行不抢鼠标」只对了一半：
+光标确实没动，但那是因为游戏当时恰好在前台。
+
+**修复**：新增 `window.borrow_foreground(hwnd)` 上下文管理器——
+记下用户当前在用的窗口，置前游戏，点一下，退出时立刻归还。
+游戏本来就在前台时整段跳过，零干扰。归还前再确认前台仍是游戏，
+期间用户自己切走了就不硬抢回来。
+
+`click_and_wait` 改用它。`ensure_foreground` 保留但限定只在启动阶段用。
+
+**验证**：借焦点前后前台窗口 `0x00AF08AA` -> 游戏 -> `0x00AF08AA`，
+光标 (1279,468) 全程未移动。
