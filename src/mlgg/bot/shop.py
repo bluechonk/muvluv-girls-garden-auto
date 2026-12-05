@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from mlgg.bot import ledger
 import mlgg.vision.detect
 import mlgg.core.input
 import mlgg.vision.states
@@ -258,6 +259,38 @@ def skip_clickable(frame: mlgg.vision.detect.Frame) -> bool:
     return n > 0 and hit / n > 0.25
 
 
+# drain 的三种结局。处理方式完全不同，所以不能用布尔。
+DRAINED = "drained"        # 资源归零，正常退出探索
+BLOCKED_ALL = "blocked"    # 所有位都买不动但资源有剩：刷迷宫已无收益，该停
+UNKNOWN = "unknown"        # 读不到资源数值，无法判断
+
+# 购买位的完整遍历顺序。
+#
+# 顺序即优先级（用户指定）：每日 -> 采掘 -> 圣遗物 -> 类型装备。
+# 每日内部按 技能报告II -> 技能报告I -> 磁盘 -> 单元（II 比 I 划算）。
+# 粒度按用户要求分四级：
+#   每日打在子 tab 上（一个子 tab 内所有按钮都买不动才算这个子 tab 满）
+#   采掘打在具体项上（资金 / 训练报告 / 技术报告 各算一项）
+#   圣遗物与类型装备打在「类型 tab × 购买位索引」
+#
+# 采掘的项用按钮索引当代理：页内顺序固定，索引 0/1/2 就对应那三项。
+# 圣遗物与装备的索引对应 INVEST_BUTTONS 的行列位置，同样稳定。
+def all_slots() -> list:
+    """按优先级展开所有购买位。"""
+    import mlgg.bot.shop_state as shop_state
+
+    slots = []
+    for sub in shop_state.DAILY_SUBTAB_ORDER:
+        slots.append(ledger.Slot("daily", sub))
+    for idx in range(len(INVEST_BUTTONS)):
+        slots.append(ledger.Slot("dig", "", idx))
+    for module in ("relic", "equip"):
+        for type_key in shop_state.TYPE_TAB_ORDER:
+            for idx in range(len(INVEST_BUTTONS)):
+                slots.append(ledger.Slot(module, type_key, idx))
+    return slots
+
+
 class Shop:
     def __init__(self, session):
         self.s = session
@@ -267,6 +300,8 @@ class Shop:
         self.bought = 0
         self.stage = ""
         self.filled: dict[str, bool] = {}
+        # 买不动的位打上标签，下次直接跳过。带 TTL，过期后重新试探。
+        self.ledger = ledger.PurchaseLedger.load()
 
     def progress(self) -> dict:
         """当前进度快照，供 GUI 轮询。"""
@@ -275,6 +310,7 @@ class Shop:
             "bought": self.bought,
             "stage": self.stage,
             "filled": dict(self.filled),
+            "blocked": self.ledger.blocked_count(),
         }
 
     def click(self, nx: float, ny: float, settle: float = 0.5) -> None:
@@ -335,178 +371,145 @@ class Shop:
             print(f"    [{label}] 第 {bought} 次 -> norm=({nx}, {ny})", flush=True)
         return bought
 
-    def fill_in_order(self) -> int:
-        """按模块 → 子模块顺序，把资源集中投进当前第一个未填满的项。
+    def _goto(self, slot: ledger.Slot) -> None:
+        """把页面切到指定购买位。"""
+        import mlgg.bot.shop_state as shop_state
 
-        每个模块点完立刻看资源是否归零，归零就停——省下后面所有翻页。
+        self.switch_tab(shop_state.TAB_POSITIONS[slot.module])
+        if slot.module == "daily" and slot.sub:
+            self.switch_tab(shop_state.DAILY_SUBTABS[slot.sub])
+            self.stage = f"每日/{shop_state.DAILY_SUBTAB_LABEL.get(slot.sub, slot.sub)}"
+        elif slot.module in ("relic", "equip") and slot.sub:
+            self.switch_tab(shop_state.TYPE_TABS[slot.sub])
+            label = shop_state.MODULE_LABEL[slot.module]
+            self.stage = f"{label}/{shop_state.TYPE_TAB_LABEL.get(slot.sub, slot.sub)}"
+        else:
+            self.stage = shop_state.MODULE_LABEL[slot.module]
+        time.sleep(0.6)
+
+    def _pour(self, slot: ledger.Slot) -> str:
+        """在当前位反复购买，直到买不动或资源归零。
+
+        返回 "empty"（资源已零，最该看的信号）、"spent"（买出去过但还能买）、
+        或某个 REASON_*（该位确认买不动，调用方据此打标）。
         """
-        total = 0
-        for key in ("daily", "dig", "relic", "equip"):
-            if resource_is_zero(self.s.grab()):
-                return total
-            before = self.bought
-            if key == "daily":
-                total += self._fill_daily()
-            elif key == "dig":
-                total += self._fill_dig()
-            elif key == "relic":
-                total += self._fill_relic()
-            else:
-                total += self._fill_equip()
-            # 本轮一次都没买出去，说明这个模块已经填满了
-            self.filled[key] = self.bought == before
-        return total
+        if self.ore is None:
+            return ledger.REASON_UNAVAILABLE
 
-    def _fill_daily(self) -> int:
-        """每日页：按 技能报告II → I → 磁盘 → 单元 顺序，每个子 tab 买到买不动。
+        # 每日子 tab 先看左下角的今日限购计数：买满就不用再点了。
+        # 这一条能省掉大量无效点击——每日额度是按天的，本轮内不会恢复。
+        if slot.module == "daily":
+            limit = mlgg.bot.shop_state.read_daily_count(self.s.grab())
+            used, _, total = limit.partition("/")
+            if used.strip().isdigit() and total.strip().isdigit() and int(total) > 0:
+                if int(used) >= int(total):
+                    return ledger.REASON_DAILY_LIMIT
 
-        磁盘/单元需通关区域 100 层才解锁，点了只会弹提示。
-        切过去后先确认没有「通关区域」锁定提示，有就跳过，
-        避免把弹窗里的粉色装饰误当成购买按钮乱点。
+        before = self.bought
+        if slot.module in ("relic", "equip"):
+            self._invest_one(slot)
+        else:
+            self.buy_all(max_rounds=40, label=self.stage)
+
+        if self.ore == 0:
+            return "empty"
+        if self.bought > before:
+            # 买出去过，说明这个位还能吃。继续留到下轮再试，不打标。
+            return "spent"
+        return self._why_blocked(slot)
+
+    def _invest_one(self, slot: ledger.Slot) -> int:
+        """圣遗物/装备页的单个投入位买到底。
+
+        这一页的「投入」按钮底色可点与不可点都是浅灰，按颜色扫描会误命中
+        大片白背景（实测采掘页从 2 个误报成 13 个），所以用固定坐标 +
+        蓝色描边判据逐个处理，索引也就天然稳定。
         """
-        import mlgg.bot.shop_state
-
-        self.switch_tab(TAB_DAILY)
-        total = 0
-        for sub_key in mlgg.bot.shop_state.DAILY_SUBTAB_ORDER:
-            if resource_is_zero(self.s.grab()):
-                break
-            self.switch_tab(mlgg.bot.shop_state.DAILY_SUBTABS[sub_key])
-            time.sleep(1.0)
+        if slot.index is None or slot.index >= len(INVEST_BUTTONS):
+            return 0
+        nx, ny = INVEST_BUTTONS[slot.index]
+        n = 0
+        for _ in range(20):
             frame = self.s.grab()
-            if mlgg.bot.shop_state._is_locked_hint(frame):
-                print(f"    每日/{mlgg.bot.shop_state.DAILY_SUBTAB_LABEL[sub_key]}: 未解锁，跳过", flush=True)
-                continue
-            self.ensure_max_multiplier()
-            n = self.buy_all(max_rounds=12, label=mlgg.bot.shop_state.DAILY_SUBTAB_LABEL[sub_key])
-            if n:
-                print(f"    每日/{mlgg.bot.shop_state.DAILY_SUBTAB_LABEL[sub_key]}: {n} 次", flush=True)
-            total += n
-        return total
-
-    def _fill_dig(self) -> int:
-        """采掘页：资金 → 训练报告 → 技术报告，依次拉满。"""
-        self.switch_tab(TAB_DIG)
-        self.ensure_max_multiplier()
-        n = self.buy_all(max_rounds=40, label="采掘")
-        print(f"    采掘: {n} 次", flush=True)
+            self.ore = read_resource(frame)
+            if self.ore == 0:
+                return n
+            if not invest_button_enabled(frame, nx, ny):
+                return n
+            self.click(nx, ny, settle=0.6)
+            n += 1
+            self.bought += 1
         return n
 
-    def _fill_relic(self) -> int:
-        """圣遗物页：三个类型 tab 各按固定坐标顺序点满。"""
-        import mlgg.bot.shop_state
+    def _why_blocked(self, slot: ledger.Slot) -> str:
+        """区分买不动的原因，决定标签多久作废。
 
-        self.switch_tab(TAB_RELIC)
-        total = 0
-        for type_key in mlgg.bot.shop_state.TYPE_TAB_ORDER:
-            if resource_is_zero(self.s.grab()):
-                return total
-            self.switch_tab(mlgg.bot.shop_state.TYPE_TABS[type_key])
-            time.sleep(0.7)
-            self.ensure_max_multiplier()
-            type_total = 0
-            for idx, (nx, ny) in enumerate(INVEST_BUTTONS):
-                for _ in range(15):
-                    if resource_is_zero(self.s.grab()):
-                        return total + type_total
-                    if not invest_button_enabled(self.s.grab(), nx, ny):
-                        break
-                    self.click(nx, ny, settle=0.6)
-                    type_total += 1
-            if type_total:
-                print(f"    圣遗物/{mlgg.bot.shop_state.TYPE_TAB_LABEL[type_key]}: {type_total} 次", flush=True)
-            total += type_total
-        return total
-
-    def _fill_equip(self) -> int:
-        """类型装备页：三个类型 tab 各依次强化。"""
-        import mlgg.bot.shop_state
-
-        self.switch_tab(TAB_EQUIP)
-        total = 0
-        for type_key in mlgg.bot.shop_state.TYPE_TAB_ORDER:
-            if resource_is_zero(self.s.grab()):
-                return total
-            self.switch_tab(mlgg.bot.shop_state.TYPE_TABS[type_key])
-            time.sleep(0.7)
-            self.ensure_max_multiplier()
-            n = self.buy_all(max_rounds=30, label=f"装备/{mlgg.bot.shop_state.TYPE_TAB_LABEL[type_key]}")
-            if n:
-                print(f"    类型装备/{mlgg.bot.shop_state.TYPE_TAB_LABEL[type_key]}: {n} 次", flush=True)
-            total += n
-        return total
-
-    def drain(self, max_rounds: int = 8) -> bool:
-        """把龙宫矿花到 0，这是退出探索的硬性前提。
-
-        策略（用户指定）：不遍历。每一轮都只盯着第一个能买的项点到底，
-        点满或买不动了才前进到下一项；资源一归零立即返回。
-        不再做购买前的全页状态采集——那要遍历 4 个模块加各子 tab，
-        实测一两分钟，而「只买第一个」根本不需要知道全局库存。
-
-        仍然要多轮：一轮走完后资源可能还有剩（实测装备买了 3 次仍剩余额，
-        因为单个模块内还有别的项）。多轮是「继续找下一个能买的」，
-        与「遍历所有项」不是一回事。
-
-        返回 False 只保留给「还有资源且明显还能买却没买」这种真异常；
-        花不掉（满级/额度尽）时返回 True 并告警，让循环继续——
-        否则每次探索结束都会以退出码 3 停住，实测过这个坑。
+        等级显示 LvMAX 是永久信号（给 24 小时）；今日额度是按天的（给 30 分钟）；
+        判不出来的给 10 分钟，宁可多试探也不要因一次误判永久跳过。
         """
-        last_value = None
-        stagnant = 0
-        for round_no in range(max_rounds):
-            value = read_resource(self.s.grab())
-            self.ore = value
-            if value == 0:
-                print(f"  龙宫矿已归零（第 {round_no} 轮）", flush=True)
-                return True
-            print(f"  [第 {round_no} 轮] 龙宫矿剩余 {value if value is not None else '?'}，按优先级投第一个能买的项", flush=True)
+        import mlgg.vision.ocr as ocr
 
-            if last_value is not None and value == last_value:
-                stagnant += 1
-                if stagnant >= 2:
-                    print(
-                        "  连续两轮资源无变化：能买的都买满了（额度或素材耗尽）",
-                        flush=True,
-                    )
-                    break
-            else:
-                stagnant = 0
-            last_value = value
+        try:
+            texts = "".join(ocr.read_text(self.s.grab()))
+        except Exception:  # noqa: BLE001 - 读不到就走保守的短 TTL
+            return ledger.REASON_UNAVAILABLE
+        upper = texts.upper()
+        if "MAX" in upper or "满级" in texts:
+            return ledger.REASON_MAX_LEVEL
+        if "上限" in texts or "无法购买更多" in texts or "额度" in texts:
+            return ledger.REASON_DAILY_LIMIT
+        return ledger.REASON_UNAVAILABLE
 
-            self.fill_in_order()
+    def drain(self) -> str:
+        """把龙宫矿花光。返回 DRAINED / BLOCKED_ALL / UNKNOWN 三态之一。
+
+        策略（用户指定）：按优先级遍历购买位，一次只盯一个位买到底，
+        买不动了就打标、推进到下一个位。已打标的位直接跳过，
+        不再重复点击——这是省掉大量无效操作的关键。
+
+        三态必须区分清楚，因为处理方式完全不同：
+
+          DRAINED     资源归零，正常退出探索，继续下一局
+          BLOCKED_ALL 所有位都买不动但资源还有剩 —— 说明刷迷宫已经
+                      没有收益了（龙宫矿花不掉就是白打），跑完这局该停
+          UNKNOWN     连资源数值都读不到，无法判断，停下来让人看
+
+        旧实现把「花不完」一律当错误返回 False 停循环（B1、B28 两次都栽在
+        这里），后来改成一律返回 True 继续跑（B25）——两个方向都不对。
+        正确的是分清「暂时花不完」和「永远花不完」：前者继续试下一个位，
+        后者要提示用户并停止，因为再打下去只是白打。
+        """
+        for slot in all_slots():
+            if self.ledger.is_blocked(slot):
+                continue
+            frame = self.s.grab()
+            self.ore = read_resource(frame)
+            if self.ore is None:
+                return UNKNOWN
+            if self.ore == 0:
+                return DRAINED
+
+            self._goto(slot)
+            self.ensure_max_multiplier()
+            outcome = self._pour(slot)
+
+            if outcome == "empty":
+                print("  龙宫矿已归零", flush=True)
+                return DRAINED
+            if outcome != "spent":
+                self.ledger.mark(slot, outcome)
+                self.ledger.save()
+                print(f"  标记不可买 {slot.key} 原因={outcome}", flush=True)
 
         final = read_resource(self.s.grab())
         self.ore = final
         if final == 0:
-            print("  龙宫矿已归零", flush=True)
-            return True
-
-        # 四个位置本轮一次都没买出去 = 资源花不掉了。
-        # 原因可能是满级，也可能是今日额度耗尽，但结论一样：
-        # 这一轮就是花不完，继续等或重试都不会变。
-        # 必须返回 True 让循环继续——实测采掘三项全 LvMAX 后每次探索都剩
-        # 几十上百龙宫矿，旧实现返回 False 触发退出码 3，循环根本跑不下去。
-        # 区分「满级」和「限额」要全页 OCR 采集，而用户要求不遍历，
-        # 这个区分不值得那点开销。
-        # 花不完不是错误。满级或今日额度耗尽时，停在这里等人工也不会
-        # 变成 0——额度是按天重置的，本轮内不可能恢复。
-        # 所以一律返回 True 让循环继续，只在日志级别上区分。
-        # 旧实现返回 False 会让 auto_loop 以退出码 3 停住，
-        # 实测采掘全满后每次探索都卡在这里，循环根本跑不下去。
+            return DRAINED
         if final is None:
-            # 唯一要停的情况：连资源数值都读不到，无法判断是否花完。
-            # 这时宁可停下来让人看一眼，也不要带着未知状态退出探索。
-            print(
-                "  警告：无法读取龙宫矿数值，无法确认是否花完，请人工检查",
-                flush=True,
-            )
-            return False
-
-        spent = self.bought
+            return UNKNOWN
         print(
-            f"  龙宫矿剩余 {final}，本轮共投出 {spent} 次；"
-            f"{'能买的都买满了' if spent else '没有可买项'}（满级或今日额度已尽，继续探索）",
+            f"  所有购买位都买不动了，龙宫矿仍剩 {final}"
+            "（每日额度用尽或等级已拉满）",
             flush=True,
         )
-        return True
+        return BLOCKED_ALL

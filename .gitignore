@@ -12,6 +12,7 @@ node_modules/
 
 # 运行时状态缓存，不入库
 config/shop_state.json
+config/purchase_ledger.json
 
 # 本地环境与凭据
 .env

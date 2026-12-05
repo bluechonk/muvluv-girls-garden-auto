@@ -67,6 +67,10 @@ LEAVE_BTN = (0.8986, 0.9331)
 #   (911,726)-(1821,808) -> (0.7115, 0.7572)
 EVENT_CHOICES = ((0.7115, 0.6278), (0.7115, 0.7572))
 
+# 退出码：3 = 资源花不完但可能还能买（异常，需人工）；
+# 7 = 所有购买位确认买满/额度尽，刷迷宫已无收益，可以收工。
+EXIT_EXHAUSTED = 7
+
 # 等待页面切换的超时与轮询间隔
 POLL_INTERVAL = 0.4
 ACTION_TIMEOUT = 6.0
@@ -661,6 +665,18 @@ def _run_impl(
             st.running = False
             st.finished = time.time()
             return 3
+        if action_result == "exhausted":
+            # 所有购买位都买不动、龙宫矿花不完。本局已正常结束，
+            # 但再开新局就是白打——资源退出时照样被回收。
+            # 这是「刷迷宫收益已榨干」的信号，不是错误，所以退出码单独给一个，
+            # 让调用方（和 GUI）能区分「出问题了」和「可以收工了」。
+            log(
+                "本局已结束。所有购买位均已买满或今日额度用尽，"
+                "龙宫矿无法再消耗，继续刷迷宫没有收益——停止。"
+            )
+            st.running = False
+            st.finished = time.time()
+            return EXIT_EXHAUSTED
         if action_result == "reset":
             last_page = None
             same_count = 0
@@ -865,30 +881,42 @@ def _handle_page(
         # 探索结束的结算页。龙宫矿（右上角资源）必须花到 0 才能退出，
         # 否则退出时会被系统回收，等于白打。
         if not quiet:
-            print("  -> 调装结算，开始花光龙宫矿")
+            print("  -> 调装结算，按位购买（跳过已标记买不动的位）")
         sp = mlgg.bot.shop.Shop(sess)
-        drained = sp.drain()
+        outcome = sp.drain()
         # drain 期间每次购买都会更新 sp.ore，GUI 靠它实时显示资源下降
         emit("shop", sp)
-        if drained:
-            print("  龙宫矿已归零，点完成退出探索", flush=True)
-            sess.click_norm(*mlgg.bot.shop.FINISH_BTN)
-            time.sleep(1.5)
-            # 完成可能触发「龙宫矿还有剩余，确定要结束吗」之类的确认弹窗
-            page2, _ = sess.snapshot()
-            if page2 == mlgg.vision.states.Page.POPUP:
-                print("  出现结束确认弹窗，点 OK", flush=True)
-                sess.click_norm(*CONFIRM_OK)
-                time.sleep(2.0)
-            sess.wait_page_change(page)
-        else:
-            # 资源没花完就退出会白打，这里必须停下来让人处理
+
+        if outcome == mlgg.bot.shop.UNKNOWN:
+            # 连数值都读不到，无法判断是否花完。停下来让人看比猜着退出安全。
             print(
-                "  龙宫矿仍有剩余且无法继续消耗，已停止且不点完成。\n"
-                "  请人工检查购买额度/素材，或手动花完后再退出探索。",
+                "  无法读取龙宫矿数值，已停止且不点完成。\n"
+                "  请人工确认 OCR 是否失效（右上角资源区域）。",
                 flush=True,
             )
             return "stop"
+
+        if outcome == mlgg.bot.shop.BLOCKED_ALL:
+            # 所有购买位都买不动但资源还有剩。这一局仍要正常结束，
+            # 否则已经投出去的部分也白花了；但之后不该再开新局。
+            print(
+                f"  所有购买位都已买满或额度用尽，龙宫矿仍剩 {sp.ore}。\n"
+                "  继续刷迷宫只会白打，本局结束后停止。",
+                flush=True,
+            )
+            sess.click_and_wait(mlgg.bot.shop.FINISH_BTN, page)
+            return "exhausted"
+
+        print("  龙宫矿已归零，点完成退出探索", flush=True)
+        sess.click_norm(*mlgg.bot.shop.FINISH_BTN)
+        time.sleep(1.5)
+        # 完成可能触发「龙宫矿还有剩余，确定要结束吗」之类的确认弹窗
+        page2, _ = sess.snapshot()
+        if page2 == mlgg.vision.states.Page.POPUP:
+            print("  出现结束确认弹窗，点 OK", flush=True)
+            sess.click_norm(*CONFIRM_OK)
+            time.sleep(2.0)
+        sess.wait_page_change(page)
         return "acted"
     if page == mlgg.vision.states.Page.HOME:
         if not quiet:

@@ -477,6 +477,15 @@ class MainWindow(QMainWindow):
         self.items_label.setWordWrap(True)
         lay.addWidget(self.items_label)
 
+        # 已标记买不动的购买位数量。这个数涨到接近总位数时，
+        # 意味着刷迷宫快没收益了，用户需要知道。
+        self.ledger_label = self._kv("已标记买不动", "0 项")
+        lay.addWidget(self.ledger_label)
+        self.btn_reset_ledger = QPushButton("重置购买标签")
+        self.btn_reset_ledger.setObjectName("GhostButton")
+        self.btn_reset_ledger.clicked.connect(self._reset_ledger)
+        lay.addWidget(self.btn_reset_ledger)
+
         lay.addStretch(1)
         return panel
 
@@ -700,6 +709,20 @@ class MainWindow(QMainWindow):
             self._set_meta(self.meta_error, "异常", str(self._worker.stats.errors))
             self._set_meta(self.meta_restart, "重启", str(self._worker.stats.restarts))
 
+    def _reset_ledger(self) -> None:
+        """手动清空购买标签。
+
+        标签带 TTL 会自动过期重探，但用户刚升级解锁了新购买项时
+        不想等过期，需要立刻重新尝试。
+        """
+        import mlgg.bot.ledger as ledger_mod
+
+        led = ledger_mod.PurchaseLedger.load()
+        led.clear()
+        led.save()
+        self.ledger_label.setText("已标记买不动    0 项")
+        self._append_log("已重置购买标签，下次进调装页会重新试探所有位", "act")
+
     def _on_shop(self, shop_obj: object) -> None:
         progress = getattr(shop_obj, "progress", None)
         if progress is None:
@@ -709,6 +732,9 @@ class MainWindow(QMainWindow):
         self.stage_label.setText(data.get("stage") or "—")
         bought = data.get("bought") or 0
         self.bought_label.setText(f"本次购买    {bought} 次")
+        blocked = data.get("blocked")
+        if blocked is not None:
+            self.ledger_label.setText(f"已标记买不动    {blocked} 项")
         filled = data.get("filled") or {}
         for key, (count, bar) in self.mod_bars.items():
             done = filled.get(key, False)
