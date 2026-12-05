@@ -45,7 +45,6 @@ EXPLORE_START = (0.9094, 0.9426)
 TAB_STAGE = (0.6052, 0.9501)
 # 关卡菜单页右上「迷宫探索」入口卡片（关卡菜单 → 迷宫探索页）
 STAGE_MAZE_ENTRY = (0.891, 0.310)
-POPUP_CLOSE = (0.963, 0.055)
 # 「确定要结束吗」类确认弹窗的 OK 按钮
 CONFIRM_OK = (0.576, 0.765)
 # 同类弹窗的「取消」按钮（左半边），资源未花完时点它回到调装页
@@ -820,7 +819,17 @@ def _handle_page(
         # 各类弹窗的关闭按钮位置不固定，用视觉检测找右上角的白色 X
         btn = mlgg.bot.popup.find_close_button(frame)
         if btn is None:
-            btn = POPUP_CLOSE
+            # 不再点「右上角常见位置」兜底。那个坐标 (0.963, 0.055)
+            # 在主界面上是设置齿轮：点它会打开设置菜单，菜单的 X 关掉后
+            # 回到主界面又点齿轮，实测来回 13 轮以上。
+            # 找不到 X 说明这一页大概根本不是弹窗，而是被误判的正常页面。
+            if mlgg.bot.boot.has_bottom_nav(frame):
+                print("  -> 判为弹窗但找不到 X，按正常页面点首页", flush=True)
+                sess.click_and_wait(mlgg.bot.boot.TAB_HOME, page)
+                return "acted"
+            print("  -> 判为弹窗但找不到 X，本轮不动作等待重判", flush=True)
+            time.sleep(1.0)
+            return "wait"
         if not quiet:
             print(f"  -> 关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
         sess.click_norm(*btn)

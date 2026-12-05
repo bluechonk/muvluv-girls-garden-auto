@@ -38,7 +38,7 @@ BATTLE_SKIP = (0.934, 0.0915)
 TAB_HOME = (0.3518, 0.9522)
 
 
-def _has_bottom_nav(frame: Frame) -> bool:
+def has_bottom_nav(frame: Frame) -> bool:
     """底部是否有导航栏，用来判断当前是否已在游戏内界面。
 
     游戏内各页面底部都有一排圆角标签（首页/社团/剧情/关卡/...），
@@ -239,7 +239,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                     # 兜底坐标 (0.963, 0.055) 只在启动阶段安全——标题页、
                     # 免责声明页点哪里都能推进。已经在游戏内时那个位置是
                     # 设置齿轮，点它会打开设置菜单，越关越多。
-                    if _has_bottom_nav(frame):
+                    if has_bottom_nav(frame):
                         if verbose:
                             print("    弹窗找不到 X 且已在游戏内，点首页回避齿轮")
                         click(rect, *TAB_HOME)
@@ -275,7 +275,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
         # 而不是乱点中央——实测点中央会误触各种入口（学员、道具、招募等）。
         if page in (mlgg.vision.states.Page.UNKNOWN, mlgg.vision.states.Page.LOADING) and same_count >= 2:
             frame = grab(hwnd, rect, offset)
-            if _has_bottom_nav(frame):
+            if has_bottom_nav(frame):
                 if verbose:
                     print("    已在游戏内，点底部「首页」回主页")
                 click(rect, *TAB_HOME)
