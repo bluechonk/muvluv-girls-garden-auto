@@ -321,6 +321,31 @@ class ClassifyTest(unittest.TestCase):
         self.assertLess(feat.center_white, 0.45)
         self.assertEqual(page, states.Page.RELIC)
 
+    def test_defeat_page(self):
+        """战败页判 DEFEAT，不能落到结算或遗物。
+
+        战败与结算都是大字横幅 + 右下按钮，但点「下一步」之后走向不同：
+        战败回大厅，结算进遗物选择。判错方向会白跑一趟。
+        """
+        for title in ("战败", "DEFEAT", "DEFERT", "TRY AGAIN"):
+            self.assertEqual(self._dark_page(title), states.Page.DEFEAT, title)
+
+    def test_defeat_by_cave_banner(self):
+        """战败横幅在画面中上时也认得。"""
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, cave="DEFEAT")
+        self.assertEqual(page, states.Page.DEFEAT)
+
+    def test_login_failure_is_not_defeat(self):
+        """「登录失败」这类提示不能算战败。
+
+        关键词里刻意不收裸的「失败」：登录失败、连接失败的提示也有这两个字，
+        那是标题页状态，误判成战败会去点根本不存在的下一步按钮。
+        """
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, title="登录失败 SIGN IN FAILED")
+        self.assertNotEqual(page, states.Page.DEFEAT)
+
     def test_support_page_without_title(self):
         """召唤外援页没有左上角标题，只能靠右下「离开」按钮认出。
 
