@@ -63,9 +63,28 @@ MID_SHOP_TITLES = ("商店", "购买", "SHOP", "补给")
 # 点开一个关一个，无限循环。
 NAV_PAGE_TITLES = ("商店", "道具", "学员", "招募", "社团", "剧情", "编队")
 
+# 迷宫分支页的大字标题区（归一化）。「遗物选择」「路线选择」这类标题
+# 在画面中上，不在左上角 TITLE_ROI 里——左上角只有关卡类页面才有标题。
+CAVE_TITLE_ROI = (0.30, 0.0, 0.72, 0.14)
+
+# 实测 OCR 结果：遗物页 -> ['遗物选择']，路线页 -> ['路线选择', 'VSELECTY']。
+# 英文写法一并留着，换语言时不用重测。
+RELIC_TITLES = ("遗物", "SELECT RELIC", "SELECTRELIC")
+ROUTE_TITLES = ("路线", "SELECT ROUTE", "SELECTROUTE")
+
 # 右下角按钮文字区（归一化）。召唤外援页与中途商店页都只有「离开」可点。
 LEAVE_ROI = (0.80, 0.88, 1.0, 0.98)
 LEAVE_TEXTS = ("离开", "離開", "LEAVE", "EXIT")
+
+
+def read_cave_title(frame: Frame) -> str:
+    """OCR 读迷宫分支页的中上大字标题，返回拼接文本。"""
+    try:
+        from mlgg.vision import ocr
+
+        return "".join(ocr.read_text(frame, CAVE_TITLE_ROI))
+    except Exception:  # noqa: BLE001 - OCR 是可选依赖，装不上时退回颜色判据
+        return ""
 
 
 def has_leave_button(frame: Frame) -> bool:
@@ -483,12 +502,27 @@ def classify(frame: Frame) -> tuple[Page, Features]:
             if any(k in title or k in title.upper() for k in MID_SHOP_TITLES):
                 return Page.MID_SHOP, f
             return Page.SUPPORT, f
-        # 随机事件等其余分支页与遗物、路线同为暗蓝底，颜色上分不开，只能读标题。
-        # 读不到就退回 guess。
+        # 遗物与路线的大字标题在画面中上（CAVE_TITLE_ROI），不在左上角。
+        # 之前只读左上角，战斗开场动画（3D 场景，两处标题都读不到）
+        # 会掉进 guess 被判成遗物，于是对着战斗画面连点第一张卡的位置。
+        cave = read_cave_title(frame)
+        cave_upper = cave.upper()
+        if any(k in cave or k in cave_upper for k in RELIC_TITLES):
+            return Page.RELIC, f
+        if any(k in cave or k in cave_upper for k in ROUTE_TITLES):
+            return Page.ROUTE, f
+        # 随机事件等其余分支页靠左上角标题
         branch = classify_maze_branch(frame, read_title(frame))
         if branch is not None:
             return branch, f
-        return guess, f
+        # 两处标题都读不到：要么真是战斗开场动画，要么 OCR 挂了。
+        # 用卡片亮度区分——遗物/路线页有亮色卡片（center_white 0.055~0.06），
+        # 战斗场景是 3D 画面（实测 0.003）。
+        # 都够不上就判战斗让循环等待：战斗十几秒自己会结束，
+        # 而对着战斗画面乱点遗物卡位置只会空转到卡死。
+        if f.center_white > 0.03:
+            return guess, f
+        return Page.BATTLE, f
 
     # 非暗蓝底的常规页面
     # 关卡准备与其余浅色页都有浅色顶栏，靠右下粉色按钮区分（准备页有探索按钮）

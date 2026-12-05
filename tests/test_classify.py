@@ -62,14 +62,18 @@ class OcrStub:
     覆盖不到真实场景（外援页标题区是空的，只有右下有「离开」）。
     """
 
-    def __init__(self, title: str = "", battle: bool = False, leave: bool = False):
+    def __init__(self, title: str = "", battle: bool = False, leave: bool = False,
+                 cave: str = ""):
         self.title = title
         self.battle = battle
         self.leave = leave
+        self.cave = cave
 
     def _read_text(self, frame, roi=None):
         if roi == states.LEAVE_ROI:
             return ["离开"] if self.leave else []
+        if roi == states.CAVE_TITLE_ROI:
+            return [self.cave] if self.cave else []
         if roi == states.TITLE_ROI:
             return [self.title] if self.title else []
         return []
@@ -98,8 +102,9 @@ class OcrStub:
             delattr(self._pkg, "ocr")
 
 
-def classify_with(frame: detect.Frame, title: str = "", battle: bool = False, leave: bool = False):
-    stub = OcrStub(title, battle, leave)
+def classify_with(frame: detect.Frame, title: str = "", battle: bool = False,
+                  leave: bool = False, cave: str = ""):
+    stub = OcrStub(title, battle, leave, cave)
     stub.install()
     try:
         return states.classify(frame)
@@ -123,16 +128,16 @@ class ClassifyTest(unittest.TestCase):
         self.assertGreater(feat.top_ui_blue, 0.25)
 
     def test_relic_dark_blue_no_pink(self):
-        """暗蓝底、右下无粉：遗物选择。"""
+        """暗蓝底 + 「遗物选择」大标题 + 右下无粉：遗物选择。"""
         frame = build(lambda nx, ny: DARK_BLUE)
-        page, _ = classify_with(frame, battle=False)
+        page, _ = classify_with(frame, battle=False, cave="遗物选择")
         self.assertEqual(page, states.Page.RELIC)
 
     def test_route_dark_blue_with_pink(self):
         """暗蓝底 + 右下粉色确认按钮：路线选择。"""
         btn, color = band(0.78, 0.86, 1.0, 1.0, PINK)
         frame = build(lambda nx, ny: color if btn(nx, ny) else DARK_BLUE)
-        page, _ = classify_with(frame, battle=False)
+        page, _ = classify_with(frame, battle=False, cave="路线选择")
         self.assertEqual(page, states.Page.ROUTE)
 
     def test_battle_overrides_relic_by_ocr(self):
@@ -232,10 +237,10 @@ class ClassifyTest(unittest.TestCase):
 
     # ---------- 迷宫途中三个分支页面 ----------
 
-    def _dark_page(self, title: str) -> states.Page:
+    def _dark_page(self, title: str, cave: str = "") -> states.Page:
         """暗蓝底 + 指定标题：分支页面都落在这个区间。"""
         frame = build(lambda nx, ny: DARK_BLUE)
-        page, _ = classify_with(frame, title=title)
+        page, _ = classify_with(frame, title=title, cave=cave)
         return page
 
     def test_support_page_by_title(self):
@@ -257,13 +262,36 @@ class ClassifyTest(unittest.TestCase):
         for title in ("商店", "SHOP", "补给"):
             self.assertEqual(self._dark_page(title), states.Page.MID_SHOP, title)
 
-    def test_branch_page_falls_back_to_relic(self):
-        """标题读不出时不能瞎猜成外援/事件/商店，退回遗物处理。
+    def test_branch_page_falls_back_to_battle(self):
+        """什么标题都读不到时判战斗（等待），不能瞎猜成分支页或遗物。
 
-        外援页的「离开」在固定坐标，误判成外援会去点那个位置，
-        在遗物页上点到的是空白区域，白白浪费一轮。
+        实测战斗开场动画就是这个状态：暗蓝底、左上角与中上标题区都读不出。
+        之前它掉进「按颜色猜遗物」，于是对着战斗画面连点第一张卡的位置，
+        空转到卡死。战斗十几秒自己会结束，等待才是安全默认。
         """
-        self.assertEqual(self._dark_page(""), states.Page.RELIC)
+        self.assertEqual(self._dark_page(""), states.Page.BATTLE)
+
+    def test_dark_page_without_title_falls_back_by_card_brightness(self):
+        """OCR 挂掉时的兜底：有亮色卡片才按颜色猜遗物/路线。
+
+        实测遗物/路线页 center_white 0.055~0.06（三张带图案的卡片，
+        不是整片白），战斗场景 0.003（纯 3D 画面）。阈值 0.03 留一倍间隔。
+
+        合成帧按真实亮度水平画三张小卡，不能画整块白——整块白会让
+        center_white 到 0.46，先被弹窗判据吃掉，测不到这条兜底。
+        """
+        cols = ((0.10, 0.26), (0.42, 0.58), (0.74, 0.90))
+        y0, y1 = 0.24, 0.60
+
+        def paint(nx: float, ny: float):
+            if y0 <= ny <= y1 and any(a <= nx <= b for a, b in cols):
+                return WHITE
+            return DARK_BLUE
+
+        page, feat = classify_with(build(paint))
+        self.assertGreater(feat.center_white, 0.03)
+        self.assertLess(feat.center_white, 0.45)
+        self.assertEqual(page, states.Page.RELIC)
 
     def test_support_page_without_title(self):
         """召唤外援页没有左上角标题，只能靠右下「离开」按钮认出。
@@ -291,14 +319,14 @@ class ClassifyTest(unittest.TestCase):
         实测右下区：外援页 ['离开']，遗物页 []，路线页 ['路线选择']。
         """
         frame = build(lambda nx, ny: DARK_BLUE)
-        page, _ = classify_with(frame, title="", leave=False)
+        page, _ = classify_with(frame, title="", leave=False, cave="遗物选择")
         self.assertEqual(page, states.Page.RELIC)
 
     def test_branch_does_not_swallow_route(self):
         """路线页右下有粉按钮，仍要判成路线，不能被分支判据抢走。"""
         btn, color = band(0.78, 0.86, 1.0, 1.0, PINK)
         frame = build(lambda nx, ny: color if btn(nx, ny) else DARK_BLUE)
-        page, _ = classify_with(frame, title="")
+        page, _ = classify_with(frame, title="", cave="路线选择")
         self.assertEqual(page, states.Page.ROUTE)
 
     # ---------- 右上角 X：弹窗浮层识别 ----------
