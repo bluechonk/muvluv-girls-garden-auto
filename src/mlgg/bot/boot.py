@@ -230,10 +230,22 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 # 公告/签到/活动提示等弹窗形态各异，X 位置不固定，用视觉检测
                 btn = popup_mod.find_close_button(frame)
                 if btn is None:
-                    btn = POPUP_CLOSE
-                if verbose:
-                    print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
-                click(rect, *btn)
+                    # 兜底坐标 (0.963, 0.055) 只在启动阶段安全——标题页、
+                    # 免责声明页点哪里都能推进。已经在游戏内时那个位置是
+                    # 设置齿轮，点它会打开设置菜单，越关越多。
+                    if _has_bottom_nav(frame):
+                        if verbose:
+                            print("    弹窗找不到 X 且已在游戏内，点首页回避齿轮")
+                        click(rect, *TAB_HOME)
+                    else:
+                        if verbose:
+                            print("    弹窗找不到 X，点右上角兜底")
+                        btn = POPUP_CLOSE
+                        click(rect, *btn)
+                else:
+                    if verbose:
+                        print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+                    click(rect, *btn)
                 time.sleep(1.2)
             continue
 
@@ -274,11 +286,18 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
         click(rect, *CENTER)
         time.sleep(1.8)
 
-        # 连续多次点不动，可能还有别的弹窗挡住，补一次关闭按钮
+        # 连续多次点不动，可能还有别的弹窗挡住，补一次关闭
         if same_count >= 3:
-            if verbose:
-                print("    中央点击无效，尝试关闭弹窗")
-            click(rect, *POPUP_CLOSE)
+            # 优先用视觉检测到的 X。兜底坐标 (0.963, 0.055) 在游戏内是设置齿轮，
+            # 只有启动阶段（标题页、免责声明）点那里才安全。
+            btn = popup_mod.find_close_button(grab(hwnd, rect, offset))
+            if btn is None:
+                if verbose:
+                    print("    中央点击无效，未找到 X，点右上角兜底")
+                btn = POPUP_CLOSE
+            elif verbose:
+                print(f"    中央点击无效，关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+            click(rect, *btn)
             time.sleep(1.2)
             same_count = 0
 
