@@ -6,6 +6,7 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
+    "pyqt6>=6.12.1",
     "rapidocr-onnxruntime>=1.4.4",
 ]
 

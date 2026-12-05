@@ -43,10 +43,12 @@ def _looks_like_x(mask: bytearray, W: int, x0: int, y0: int, w: int, h: int) -> 
 def find_close_button(frame: detect.Frame) -> tuple[float, float] | None:
     """在画面右上角找白色 X 关闭按钮，返回归一化中心坐标。
 
-    X 的四条斜臂是四个互不相连的连通块，用连通域方法会把它们拆散，
-    因此改为滑窗扫描：在候选窗口内统计「两条对角线上的白像素覆盖」，
-    同时要求中心附近白像素少（X 交叉点细、四周臂粗）。
     只扫右上角，避免误认其他白色图标。
+
+    这个检测器目前的可靠度有限：实测现有 121 张截图里没有一张能在
+    右上角找到真正的 X（扫描出来全是顶部资源条和图标区）。所以判据
+    设得很严——宁可返回 None 让调用方走固定坐标兜底，也不能乱报一个
+    位置出来。弹窗形态各异，误报一次就会把点击浪费在无意义的地方。
     """
     W, H = frame.width, frame.height
     xa, ya = int(0.88 * W), int(0.01 * H)
@@ -72,7 +74,8 @@ def find_close_button(frame: detect.Frame) -> tuple[float, float] | None:
     if best is None:
         return None
     score, cx, cy = best
-    if score < 55:
+    # 必须接近满分才认：X 的两条臂应该几乎连续不断
+    if score < 95:
         return None
     return (cx / (W - 1), cy / (H - 1))
 
@@ -89,18 +92,27 @@ def _x_score(mask: bytearray, W: int, cx: int, cy: int, size: int) -> int:
     """
     half = size // 2
     hits = total = 0
+    # 连续段统计：记下对角线上最长的连续命中长度
+    best_run = run = 0
     for i in range(-half, half + 1):
         for sign in (1, -1):
             x = cx + i * sign
             y = cy + i
             total += 1
-            # 臂宽容忍：检查该点周围 ±2px
-            if any(
-                mask[(y + dy) * W + (x + dx)]
-                for dy in (-2, -1, 0, 1, 2)
-                for dx in (-2, -1, 0, 1, 2)
-            ):
+            # 臂宽容忍 ±1px。放到 ±2 时，提示条里的白色文字也能凑出
+            # 高覆盖率——实测误报成 X，连点同一位置 10 次都没关掉任何东西。
+            found = False
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    ny, nx = y + dy, x + dx
+                    if 0 <= ny < len(mask) // W and 0 <= nx < W and mask[ny * W + nx]:
+                        found = True
+            if found:
                 hits += 1
+                run += 1
+                best_run = max(best_run, run)
+            else:
+                run = 0
     if total == 0:
         return 0
     diag_ratio = hits / total
@@ -111,49 +123,55 @@ def _x_score(mask: bytearray, W: int, cx: int, cy: int, size: int) -> int:
         for sy in (-1, 1):
             x = cx + sx * half
             y = cy + sy * half
-            if mask[y * W + x]:
+            if 0 <= x < W and 0 <= y < len(mask) // W and mask[y * W + x]:
                 corner_hits += 1
 
-    if diag_ratio < 0.75 or corner_hits > 2:
+    # 连续段至少覆盖对角线的 60%：X 的两条臂是连续的，
+    # 散落文字的最长连续段通常不到 30%
+    if diag_ratio < 0.80 or best_run < size * 0.6 or corner_hits > 1:
         return 0
     return int(diag_ratio * 100)
 
 
-def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
+def dismiss_all(session, max_rounds: int = 6, verbose: bool = True) -> int:
     """反复关闭遮挡弹窗，直到画面回到可识别的正常页面。
 
-    判定「还有弹窗」的方式：找到 X 按钮，或页面被判为 POPUP/UNKNOWN。
-    每关一次重新截图确认，最多 max_rounds 次，避免死循环。
+    只在页面确实被判为 POPUP / UNKNOWN 时才动手。早期版本在正常页面上也
+    找 X，结果迷宫探索页右上角的图标和提示条文字被当成 X，连点同一个位置
+    10 次，一次也没关掉任何东西——那种空转比不清理更糟，会把点击浪费在
+    无意义的位置上。
+
+    每次点击后重新识别：画面没变就说明这一点没用，立即停止，不硬撑到
+    max_rounds。
     """
     import rpa_core
 
     closed = 0
+    last_page: states.Page | None = None
     for _ in range(max_rounds):
         frame = session.grab()
         page, _ = states.classify(frame)
 
-        # 页面已明确，且不是弹窗，就可以停
         if page not in (states.Page.POPUP, states.Page.UNKNOWN):
-            btn = find_close_button(frame)
-            # 页面正常但仍检测到 X：可能是贴在主界面上的公告浮层
-            if btn is None:
-                return closed
-        else:
-            btn = find_close_button(frame)
-
-        if btn is None:
-            # 是弹窗但找不到 X，尝试点右上角常见位置兜底
-            if page in (states.Page.POPUP, states.Page.UNKNOWN):
-                if verbose:
-                    print(f"    弹窗未找到 X 按钮，点右上角兜底", flush=True)
-                rpa_core.click_norm_preserving_cursor(session.rect, 0.963, 0.055)
-                time.sleep(1.2)
-                closed += 1
-                continue
             return closed
 
-        if verbose:
+        # 连续两次判成同一个弹窗，说明上一次点击没生效，再点也没用
+        if page == last_page:
+            if verbose:
+                print(f"    弹窗未关闭（{page.value} 未变），停止清理", flush=True)
+            return closed
+        last_page = page
+
+        btn = find_close_button(frame)
+        if btn is None:
+            # 找不到视觉锚点就点右上角常见位置。这一步只在已经确认是弹窗时
+            # 才做，不会误伤正常页面。
+            btn = (0.963, 0.055)
+            if verbose:
+                print("    弹窗未找到 X，点右上角兜底", flush=True)
+        elif verbose:
             print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})", flush=True)
+
         rpa_core.click_norm_preserving_cursor(session.rect, btn[0], btn[1])
         time.sleep(1.2)
         closed += 1

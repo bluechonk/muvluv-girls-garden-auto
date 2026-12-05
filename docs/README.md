@@ -97,6 +97,8 @@ uv run --no-project python src/mlgg.py click 0.895 0.848 --activate
 | `src/boot.py` | 启动推进到主页 |
 | `src/shop.py` | 调装页购买、花光龙宫矿 |
 | `src/auto_loop.py` | 自动探索循环主控 |
+| `src/gui/app.py` | PyQt6 控制台：三栏布局、循环线程、预览 |
+| `src/gui/theme.py` | 界面配色与全局样式表 |
 | `src/mlgg.py` | 命令行入口 |
 | `config/anchors.json` | 全部点位与调装页配置 |
 
