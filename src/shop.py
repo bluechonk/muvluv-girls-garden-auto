@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 
 import detect
-import rpa_core
+import input_core
 import states
 
 # 左侧主 tab（归一化中心），与 shop_state.TAB_POSITIONS 保持一致
@@ -148,7 +148,7 @@ class Button:
     width: int
     height: int
 
-    def norm(self, rect: rpa_core.ClientRect) -> tuple[float, float]:
+    def norm(self, rect: input_core.ClientRect) -> tuple[float, float]:
         return round(self.cx / (rect.width - 1), 4), round(self.cy / (rect.height - 1), 4)
 
 

@@ -1,7 +1,7 @@
 [project]
 name = "muvluv-girls-garden-auto"
 version = "0.1.0"
-description = "Muv-Luv 少女庭园 外置 RPA 自动化辅助：不注入游戏本体，靠截图识别与鼠标注入驱动刷迷宫"
+description = "《Muv-Luv 少女庭园》迷宫自动探索 Bot：基于视觉识别截取游戏画面、匹配界面元素、模拟鼠标点击，不注入进程、不读取游戏内存"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

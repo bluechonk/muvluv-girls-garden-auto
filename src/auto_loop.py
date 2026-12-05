@@ -26,7 +26,7 @@ import boot
 import detect
 import game_window
 import popup
-import rpa_core
+import input_core
 import shop
 import states
 import steam
@@ -171,9 +171,9 @@ class Session:
         self.activate = activate
         # 用户在用鼠标时暂停自动点击，避免互相打架
         self.yield_to_user = yield_to_user
-        self.guard = rpa_core.UserActivityGuard() if yield_to_user else None
+        self.guard = input_core.UserActivityGuard() if yield_to_user else None
         self.hwnd = 0
-        self.rect: rpa_core.ClientRect | None = None
+        self.rect: input_core.ClientRect | None = None
         # 客户区相对窗口左上角的偏移，PrintWindow 裁切时用
         self.offset = (0, 0)
         if autostart:
@@ -190,7 +190,7 @@ class Session:
         if geo is None:
             raise SystemExit("未找到游戏窗口")
         self.hwnd = geo.hwnd
-        self.rect = rpa_core.ClientRect(
+        self.rect = input_core.ClientRect(
             geo.client_origin["x"],
             geo.client_origin["y"],
             geo.client_local["width"],
@@ -219,7 +219,7 @@ class Session:
             geo.client_local["width"] != self.rect.width
             or geo.client_local["height"] != self.rect.height
         ):
-            self.rect = rpa_core.ClientRect(
+            self.rect = input_core.ClientRect(
                 geo.client_origin["x"],
                 geo.client_origin["y"],
                 geo.client_local["width"],
@@ -251,14 +251,14 @@ class Session:
             print("  用户持续操作鼠标，跳过本次点击", flush=True)
             return
         # 统一走光标还原版：点完立刻把光标放回原位，不打断用户操作鼠标
-        rpa_core.click_norm_preserving_cursor(self.rect, nx, ny)
+        input_core.click_norm_preserving_cursor(self.rect, nx, ny)
 
     def click_norm_plain(self, nx: float, ny: float) -> None:
         """会移动真实光标的版本，仅用于需要人工确认的场景。"""
-        rpa_core.click_norm(self.rect, nx, ny)
+        input_core.click_norm(self.rect, nx, ny)
 
     def click_norm_preserve(self, nx: float, ny: float) -> None:
-        rpa_core.click_norm_preserving_cursor(self.rect, nx, ny)
+        input_core.click_norm_preserving_cursor(self.rect, nx, ny)
 
     def wait_page_change(self, current: states.Page, timeout: float = ACTION_TIMEOUT) -> states.Page | None:
         """轮询直到页面不再等于 current，超时返回 None。"""

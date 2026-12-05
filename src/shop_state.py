@@ -232,9 +232,9 @@ def _switch_and_settle(session, pos: tuple[float, float], wait: float = 1.4) -> 
     过早截图会读到上一个 tab 的残留（实测采掘页的内容被读进了圣遗物页）。
     这里轮询到连续两帧一致才认为稳定。
     """
-    import rpa_core
+    import input_core
 
-    rpa_core.click_norm_preserving_cursor(session.rect, pos[0], pos[1])
+    input_core.click_norm_preserving_cursor(session.rect, pos[0], pos[1])
     prev = None
     stable = 0
     deadline = time.time() + 5.0

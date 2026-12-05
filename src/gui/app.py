@@ -1,4 +1,4 @@
-"""PyQt6 桌面应用：外置 RPA 的控制台。
+"""PyQt6 桌面应用：视觉自动化 Bot 的控制台。
 
 为什么不把 auto_loop 的逻辑搬进 GUI：循环里的每一步都依赖真实窗口与鼠标，
 在 GUI 线程跑会冻结界面。这里只做「观察 + 控制」——循环在 QThread 里跑，
@@ -235,7 +235,7 @@ class MainWindow(QMainWindow):
         names.setSpacing(0)
         app_name = QLabel("少女庭园 自动化")
         app_name.setObjectName("AppName")
-        app_sub = QLabel("外置 RPA 控制台")
+        app_sub = QLabel("视觉自动化控制台")
         app_sub.setObjectName("AppSub")
         names.addWidget(app_name)
         names.addWidget(app_sub)
@@ -711,7 +711,7 @@ class MainWindow(QMainWindow):
 
     def _resolve_preview_target(self) -> bool:
         """定位游戏窗口并缓存客户区几何，成功返回 True。"""
-        import rpa_core
+        import input_core
 
         try:
             pids = game_window.find_pids(game_window.DEFAULT_EXE)
@@ -727,7 +727,7 @@ class MainWindow(QMainWindow):
             return False
 
         self._preview_hwnd = geo.hwnd
-        self._preview_rect = rpa_core.ClientRect(
+        self._preview_rect = input_core.ClientRect(
             geo.client_origin["x"],
             geo.client_origin["y"],
             geo.client_local["width"],

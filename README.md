@@ -1,6 +1,8 @@
-# Muv-Luv 少女庭园 外置 RPA
+# Muv-Luv 少女庭园 迷宫自动探索 Bot
 
-对《Muv-Luv 少女庭园》做外置自动化，不修改、不注入游戏本体，只通过窗口截图与鼠标操作驱动。
+基于视觉识别的 GUI 自动化 Bot，用于《Muv-Luv 少女庭园》的迷宫自动探索。
+截取游戏窗口画面、按颜色特征与 OCR 识别界面状态、模拟鼠标点击推进流程。
+不注入进程、不读取游戏内存、不修改网络数据。
 
 面向的玩法是刷迷宫：进迷宫 → 打完 → 结算页把本次探索专属资源「龙宫矿」花光 →
 退出 → 再来一轮，全自动。
@@ -14,6 +16,7 @@
 - **不碰游戏内存**：纯外置。进程枚举、窗口枚举、GDI 截图、输入注入，全部走 Win32 API。
 - **资源必须花光**：右上角龙宫矿是本次探索的专属资源，退出时剩余会被系统回收。
   程序用 OCR 读数值，只有明确读出 0 才点「完成」，读不到就按未归零处理。
+  所有模块满级时剩余资源本就花不掉，这种情况按正常处理继续下一轮。
 - **长跑加固**：单轮异常只计数不终止；窗口句柄失效自动重新获取；游戏崩溃自动重启回主页；
   卡死时点首页 tab 脱困。
 
@@ -97,7 +100,7 @@ uv run --no-project python -m unittest discover -s tests -v
 `tests/test_geometry.py` 覆盖坐标换算与购买判据。
 `tests/test_classify.py` 用合成帧覆盖页面识别的每条判别分支。
 
-两套都必须在 Windows 上跑：`rpa_core`、`detect`、`screen_capture` 在模块顶层就调
+两套都必须在 Windows 上跑：`input_core`、`detect`、`screen_capture` 在模块顶层就调
 `ctypes.WinDLL`，Linux 上 import 阶段直接抛 `AttributeError`。CI 里 ubuntu job
 只做语法编译，单测全部放 windows-latest。
 

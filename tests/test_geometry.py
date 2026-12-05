@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from rpa_core import ClientRect  # noqa: E402
+from input_core import ClientRect  # noqa: E402
 
 
 class ClientRectTest(unittest.TestCase):

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import rpa_core
+import input_core
 import screen_capture
 
 
@@ -37,7 +37,7 @@ class Blob:
     def center(self) -> tuple[int, int]:
         return (self.x0 + self.x1) // 2, (self.y0 + self.y1) // 2
 
-    def to_norm(self, rect: rpa_core.ClientRect) -> dict:
+    def to_norm(self, rect: input_core.ClientRect) -> dict:
         """转成归一化坐标，写入配置用的形式。"""
         cx, cy = self.center
         w, h = rect.width - 1, rect.height - 1
@@ -63,13 +63,13 @@ class Frame:
         self._rgb = rgb
 
     @classmethod
-    def grab(cls, rect: rpa_core.ClientRect) -> "Frame":
+    def grab(cls, rect: input_core.ClientRect) -> "Frame":
         """从屏幕抓客户区。窗口被遮挡时会抓到遮挡物。"""
         rgb = screen_capture.grab_rgb(rect.x, rect.y, rect.width, rect.height)
         return cls(rect.width, rect.height, rgb)
 
     @classmethod
-    def grab_window(cls, rect: rpa_core.ClientRect, hwnd: int, offset: tuple[int, int]) -> "Frame":
+    def grab_window(cls, rect: input_core.ClientRect, hwnd: int, offset: tuple[int, int]) -> "Frame":
         """用 PrintWindow 抓客户区，窗口被遮挡或不在前台也能拿到内容。
 
         offset 是客户区左上角相对窗口左上角的偏移，即边框尺寸。

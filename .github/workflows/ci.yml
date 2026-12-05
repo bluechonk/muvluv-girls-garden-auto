@@ -32,7 +32,7 @@ jobs:
       - name: 语法编译
         run: uv run python -m compileall -q src tests
 
-  # rpa_core / detect / screen_capture 在模块顶层调 ctypes.WinDLL，
+  # input_core / detect / screen_capture 在模块顶层调 ctypes.WinDLL，
   # Linux 上 import 即崩（AttributeError: module 'ctypes' has no attribute 'WinDLL'），
   # 全部单测必须放 Windows runner
   test:

@@ -1,10 +1,11 @@
-# Muv-Luv 少女庭园 外置 RPA
+# Muv-Luv 少女庭园 迷宫自动探索 Bot
 
-对《Muv-Luv 少女庭园》做外置自动化，不修改、不注入游戏本体，只通过窗口截图与鼠标键盘操作驱动。
+基于视觉识别的 GUI 自动化 Bot，用于《Muv-Luv 少女庭园》的迷宫自动探索。
+不注入进程、不读取游戏内存、不修改网络数据，只通过窗口截图与鼠标注入驱动。
 
 ## 技术路线
 
-外置 RPA，与游戏内部完全解耦：
+视觉型 GUI 自动化，与游戏内部完全解耦：
 
 1. 按进程名找到游戏窗口，取客户区矩形。
 2. 截图走 PrintWindow，窗口被遮挡或不在前台也能拿到内容。
@@ -57,7 +58,7 @@
 | 客户区像素 (cx, cy) | nx * (width - 1) | 画面内定位 |
 | 屏幕像素 (sx, sy) | 客户区原点 + 客户区像素 | SendInput 只认这一层 |
 
-换算公式见 `src/rpa_core.py` 的 `ClientRect`。
+换算公式见 `src/input_core.py` 的 `ClientRect`。
 
 注意事项：
 
@@ -88,7 +89,7 @@ uv run --no-project python src/mlgg.py click 0.895 0.848 --activate
 | 路径 | 职责 |
 | --- | --- |
 | `src/game_window.py` | 进程枚举、窗口枚举、几何计算、置前 |
-| `src/rpa_core.py` | 坐标换算、鼠标注入、用户活动避让 |
+| `src/input_core.py` | 坐标换算、鼠标注入、用户活动避让 |
 | `src/screen_capture.py` | GDI/PrintWindow 截图、PNG 编码（零依赖） |
 | `src/detect.py` | 画面取色、颜色连通域分割 |
 | `src/states.py` | 页面状态识别 |

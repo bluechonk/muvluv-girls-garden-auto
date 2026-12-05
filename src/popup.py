@@ -51,7 +51,7 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
     两次都判 POPUP 但实际是两层不同的弹窗，按类型判重会提前放弃。
     只有画面真的没变化，才说明这次点击无效，立即停止。
     """
-    import rpa_core
+    import input_core
 
     closed = 0
     last_sig: int | None = None
@@ -83,7 +83,7 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
         if verbose:
             print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})", flush=True)
 
-        rpa_core.click_norm_preserving_cursor(session.rect, btn[0], btn[1])
+        input_core.click_norm_preserving_cursor(session.rect, btn[0], btn[1])
         time.sleep(1.2)
         closed += 1
 

@@ -17,7 +17,7 @@ import time
 import detect
 import game_window
 import popup as popup_mod
-import rpa_core
+import input_core
 import states
 import steam
 
@@ -127,7 +127,7 @@ class BootError(RuntimeError):
     pass
 
 
-def wait_window(timeout: float = 120.0, poll: float = 1.0) -> tuple[int, rpa_core.ClientRect, tuple[int, int]]:
+def wait_window(timeout: float = 120.0, poll: float = 1.0) -> tuple[int, input_core.ClientRect, tuple[int, int]]:
     """等游戏窗口出现，返回 (hwnd, 客户区矩形, 客户区偏移)。"""
     game_window.set_dpi_awareness()
     deadline = time.time() + timeout
@@ -136,7 +136,7 @@ def wait_window(timeout: float = 120.0, poll: float = 1.0) -> tuple[int, rpa_cor
         if pids:
             geo = game_window.pick_game_window(game_window.enum_windows(pids))
             if geo and geo.client_local["width"] > 0:
-                rect = rpa_core.ClientRect(
+                rect = input_core.ClientRect(
                     geo.client_origin["x"],
                     geo.client_origin["y"],
                     geo.client_local["width"],
@@ -151,15 +151,15 @@ def wait_window(timeout: float = 120.0, poll: float = 1.0) -> tuple[int, rpa_cor
     raise BootError(f"等待游戏窗口超时（{timeout}s）")
 
 
-def grab(hwnd: int, rect: rpa_core.ClientRect, offset: tuple[int, int]) -> detect.Frame:
+def grab(hwnd: int, rect: input_core.ClientRect, offset: tuple[int, int]) -> detect.Frame:
     return detect.Frame.grab_window(rect, hwnd, offset)
 
 
-def click(rect: rpa_core.ClientRect, nx: float, ny: float) -> None:
-    rpa_core.click_norm_preserving_cursor(rect, nx, ny)
+def click(rect: input_core.ClientRect, nx: float, ny: float) -> None:
+    input_core.click_norm_preserving_cursor(rect, nx, ny)
 
 
-def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, rpa_core.ClientRect, tuple[int, int]]:
+def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, input_core.ClientRect, tuple[int, int]]:
     """启动游戏并一路推进到主页。已启动则跳过启动步骤。
 
     每一步都重新识别页面：认出主页就停；认出已知可操作的页面就按规则操作；

@@ -1,4 +1,4 @@
-"""外置 RPA 命令行入口。
+"""视觉自动化 Bot 的命令行入口。
 
 子命令：
   geo      输出游戏窗口几何（人读或 --json）
@@ -18,11 +18,11 @@ import sys
 
 import detect
 import game_window
-import rpa_core
+import input_core
 import screen_capture
 
 
-def _locate(activate: bool) -> tuple[game_window.WindowGeometry, rpa_core.ClientRect]:
+def _locate(activate: bool) -> tuple[game_window.WindowGeometry, input_core.ClientRect]:
     game_window.set_dpi_awareness()
     pids = game_window.find_pids(game_window.DEFAULT_EXE)
     if not pids:
@@ -34,7 +34,7 @@ def _locate(activate: bool) -> tuple[game_window.WindowGeometry, rpa_core.Client
     if activate:
         game_window.activate(geo.hwnd)
         geo = game_window.get_geometry(geo.hwnd, geo.pid)
-    rect = rpa_core.ClientRect(
+    rect = input_core.ClientRect(
         x=geo.client_origin["x"],
         y=geo.client_origin["y"],
         width=geo.client_local["width"],
@@ -72,7 +72,7 @@ def cmd_geo(args) -> int:
     else:
         print(game_window.format_report(geo, "per-monitor-v2"))
         print()
-        print(f"画面比例     {rect.aspect:.4f}（设计 {rpa_core.DESIGN_ASPECT:.4f}）")
+        print(f"画面比例     {rect.aspect:.4f}（设计 {input_core.DESIGN_ASPECT:.4f}）")
         if rect.needs_letterbox:
             print("警告         窗口比例偏离 16:9 较多，画面可能带黑边，需做 letterbox 修正")
     return 0
@@ -89,7 +89,7 @@ def cmd_shot(args) -> int:
 def cmd_move(args) -> int:
     _, rect = _locate(args.activate)
     sx, sy = rect.to_screen(args.nx, args.ny)
-    rpa_core.move_to(sx, sy)
+    input_core.move_to(sx, sy)
     print(f"move -> ({sx}, {sy})  norm=({args.nx}, {args.ny})", flush=True)
     return 0
 
@@ -121,7 +121,7 @@ def cmd_find(args) -> int:
 
 def cmd_click(args) -> int:
     _, rect = _locate(args.activate)
-    sx, sy = rpa_core.click_norm(rect, args.nx, args.ny, args.button)
+    sx, sy = input_core.click_norm(rect, args.nx, args.ny, args.button)
     print(f"click {args.button} -> ({sx}, {sy})  norm=({args.nx}, {args.ny})", flush=True)
     return 0
 
@@ -137,9 +137,9 @@ def cmd_selftest(args) -> int:
     failures = 0
     for nx, ny in points:
         exp_x, exp_y = rect.to_screen(nx, ny)
-        rpa_core.move_to(exp_x, exp_y)
-        pt = rpa_core.wintypes.POINT()
-        rpa_core.user32.GetCursorPos(rpa_core.ctypes.byref(pt))
+        input_core.move_to(exp_x, exp_y)
+        pt = input_core.wintypes.POINT()
+        input_core.user32.GetCursorPos(input_core.ctypes.byref(pt))
         dx, dy = pt.x - exp_x, pt.y - exp_y
         ok = abs(dx) <= 2 and abs(dy) <= 2
         failures += 0 if ok else 1
@@ -153,7 +153,7 @@ def cmd_selftest(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="mlgg", description="Muv-Luv 少女庭园 外置 RPA")
+    parser = argparse.ArgumentParser(prog="mlgg", description="Muv-Luv 少女庭园 迷宫自动探索 Bot")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def add_common(p):
