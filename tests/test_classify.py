@@ -55,11 +55,24 @@ def band(x0: float, y0: float, x1: float, y1: float, color):
 
 
 class OcrStub:
-    """替换 ocr 模块。标题由用例预设，is_battle 固定返回 False。"""
+    """替换 ocr 模块。标题与右下按钮文字由用例预设，is_battle 固定返回 False。
 
-    def __init__(self, title: str = "", battle: bool = False):
+    read_text 必须按 roi 区分返回：左上角标题区与右下角按钮区读的是不同文字。
+    之前不分 roi 一起返回，导致「有离开按钮」这条判据在测试里永远和标题同步，
+    覆盖不到真实场景（外援页标题区是空的，只有右下有「离开」）。
+    """
+
+    def __init__(self, title: str = "", battle: bool = False, leave: bool = False):
         self.title = title
         self.battle = battle
+        self.leave = leave
+
+    def _read_text(self, frame, roi=None):
+        if roi == states.LEAVE_ROI:
+            return ["离开"] if self.leave else []
+        if roi == states.TITLE_ROI:
+            return [self.title] if self.title else []
+        return []
 
     def install(self) -> None:
         """把桩装到 sys.modules 和包属性两处。
@@ -70,7 +83,7 @@ class OcrStub:
         import mlgg.vision
 
         stub = types.ModuleType("mlgg.vision.ocr")
-        stub.read_text = lambda frame, roi=None: [self.title] if self.title else []
+        stub.read_text = self._read_text
         stub.is_battle = lambda frame: self.battle
         self._pkg = mlgg.vision
         self._prev = getattr(mlgg.vision, "ocr", None)
@@ -85,8 +98,8 @@ class OcrStub:
             delattr(self._pkg, "ocr")
 
 
-def classify_with(frame: detect.Frame, title: str = "", battle: bool = False):
-    stub = OcrStub(title, battle)
+def classify_with(frame: detect.Frame, title: str = "", battle: bool = False, leave: bool = False):
+    stub = OcrStub(title, battle, leave)
     stub.install()
     try:
         return states.classify(frame)
@@ -251,6 +264,35 @@ class ClassifyTest(unittest.TestCase):
         在遗物页上点到的是空白区域，白白浪费一轮。
         """
         self.assertEqual(self._dark_page(""), states.Page.RELIC)
+
+    def test_support_page_without_title(self):
+        """召唤外援页没有左上角标题，只能靠右下「离开」按钮认出。
+
+        实测（.tmp/relic_stuck.png）：说明文字「请选择想要编入的外援属性」
+        在画面中间 (0.62, 0.26)，TITLE_ROI 读回来是空的。之前只靠标题判据，
+        这页被误判成遗物选择，连点二十多次第一张遗物卡空转。
+        """
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, title="", leave=True)
+        self.assertEqual(page, states.Page.SUPPORT)
+
+    def test_leave_button_alone_is_not_mid_shop(self):
+        """只有「离开」时归为 SUPPORT；标题里带商店字样才归 MID_SHOP。
+
+        两页行为相同（都点离开），但日志要能区分，否则排查时对不上画面。
+        """
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, title="商店", leave=True)
+        self.assertEqual(page, states.Page.MID_SHOP)
+
+    def test_relic_has_no_leave_button(self):
+        """遗物页右下没有「离开」，不能被 SUPPORT 判据抢走。
+
+        实测右下区：外援页 ['离开']，遗物页 []，路线页 ['路线选择']。
+        """
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, title="", leave=False)
+        self.assertEqual(page, states.Page.RELIC)
 
     def test_branch_does_not_swallow_route(self):
         """路线页右下有粉按钮，仍要判成路线，不能被分支判据抢走。"""

@@ -63,6 +63,33 @@ MID_SHOP_TITLES = ("商店", "购买", "SHOP", "补给")
 # 点开一个关一个，无限循环。
 NAV_PAGE_TITLES = ("商店", "道具", "学员", "招募", "社团", "剧情", "编队")
 
+# 右下角按钮文字区（归一化）。召唤外援页与中途商店页都只有「离开」可点。
+LEAVE_ROI = (0.80, 0.88, 1.0, 0.98)
+LEAVE_TEXTS = ("离开", "離開", "LEAVE", "EXIT")
+
+
+def has_leave_button(frame: Frame) -> bool:
+    """右下角是否只有「离开」可点。
+
+    这是召唤外援页与中途商店页的硬判据，比标题可靠。实测同一区域：
+      外援页 -> ['离开']
+      遗物页 -> []
+      路线页 -> ['路线选择']
+      结算页 -> ['哈基墩', '09/30']
+
+    为什么不用标题：这两页的说明文字在画面中间
+    （实测「请选择想要编入的外援属性」在 (0.62, 0.26)），
+    左上角 TITLE_ROI 是空的。之前只靠标题判据，外援页被误判成遗物选择，
+    实测连点二十多次第一张遗物卡空转，卡死检测都救不回来。
+    """
+    try:
+        from mlgg.vision import ocr
+
+        texts = ocr.read_text(frame, LEAVE_ROI)
+    except Exception:  # noqa: BLE001 - OCR 是可选依赖，装不上时不认这两页
+        return False
+    return any(any(k in t for k in LEAVE_TEXTS) for t in texts)
+
 
 def read_title(frame: Frame) -> str:
     """OCR 读左上角标题，返回拼接后的文本。
@@ -448,8 +475,16 @@ def classify(frame: Frame) -> tuple[Page, Features]:
         except Exception:  # noqa: BLE001,S110 - 有意降级，理由见下
             # OCR 不可用时退回颜色判断，宁可漏判战斗也不误判成别的页
             pass
-        # 召唤外援 / 随机事件 / 中途商店三页与遗物、路线同为暗蓝底，
-        # 颜色上分不开，只能读标题。读不到就退回 guess。
+        # 右下角只有「离开」可点的页面：召唤外援 / 中途商店。
+        # 这条必须在标题判据之前——实测这两页的说明文字在画面中间，
+        # 左上角标题区是空的，靠标题永远认不出，会掉进遗物/路线分支空转。
+        if has_leave_button(frame):
+            title = read_title(frame)
+            if any(k in title or k in title.upper() for k in MID_SHOP_TITLES):
+                return Page.MID_SHOP, f
+            return Page.SUPPORT, f
+        # 随机事件等其余分支页与遗物、路线同为暗蓝底，颜色上分不开，只能读标题。
+        # 读不到就退回 guess。
         branch = classify_maze_branch(frame, read_title(frame))
         if branch is not None:
             return branch, f
