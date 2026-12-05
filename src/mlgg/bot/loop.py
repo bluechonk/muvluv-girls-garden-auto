@@ -54,11 +54,13 @@ CONFIRM_CANCEL = (0.408, 0.765)
 # 所以一检测到战斗就要点，不能等。
 BATTLE_SKIP = (0.934, 0.0915)
 
-# 迷宫途中分支页面的「离开」按钮。
-# 来源：MuvLuvAssist 的 SUPPORT_LEAVE_PT=(1760, 930)，按 1920x1013 规范分辨率
-# 换算成归一化 (0.9167, 0.9181)。实测本项目客户区 1303x733 是同一 16:9 比例，
-# 归一化坐标可直接用。
-LEAVE_BTN = (0.9167, 0.9181)
+# 迷宫途中分支页面（召唤外援 / 中途商店）的「离开」按钮。
+# 用实测值：OCR 在本项目客户区 1303x733 上读到「离开」文字中心 (1170, 683)，
+# 换算归一化 (0.8986, 0.9331)。
+# 参考实现 MuvLuvAssist 的 SUPPORT_LEAVE_PT=(1760, 930) 按其 1920x1013 换算得
+# (0.9167, 0.9181)，落到本项目是 (1194, 672)——偏右 24px、偏上 11px。
+# 比例换算看着合理但实测就是偏，按钮边界内不一定点得中，以实测为准。
+LEAVE_BTN = (0.8986, 0.9331)
 
 # 随机事件页的两个选项框中心。来源同上，EVENT_CHOICE_BOXES 换算：
 #   (911,595)-(1821,677) -> (0.7115, 0.6278)
@@ -72,6 +74,25 @@ ACTION_TIMEOUT = 6.0
 # 卡死时最多重启几次游戏进程。再多说明不是偶发卡顿而是稳定复现的问题，
 # 继续重启只会无限空转，该停下来交人工。
 MAX_GAME_RESTARTS = 3
+
+
+# 恢复之后还要正常推进多少轮，才认为真恢复了（可以重新从第一级开始升）。
+# 实测点首页脱困必然让页面变化，若一见变化就归零，永远升不到「重启游戏」那一级。
+RECOVERY_COOLDOWN = 8
+
+# 「从未恢复过」的哨兵值：取足够老的轮次号，让第一次判定即为已冷却
+NO_RECOVERY_YET = -RECOVERY_COOLDOWN - 1
+
+
+def recoveries_cleared(cycles: int, last_recovery_cycle: int) -> bool:
+    """恢复计数是否该归零。
+
+    不能一见页面变化就归零：点首页脱困必然让页面变化，那样每次都是
+    从第一级重来，永远升不到「重启游戏」。实测卡在遗物页时只触发了
+    一次「点首页脱困」，之后再没升级。要求恢复后真正推进够
+    RECOVERY_COOLDOWN 轮才算恢复正常。
+    """
+    return cycles - last_recovery_cycle > RECOVERY_COOLDOWN
 
 
 def next_recovery_action(recoveries: int) -> str:
@@ -273,11 +294,14 @@ class Session:
         return True
 
     def ensure_foreground(self) -> None:
-        """截图前确保游戏在前台。
+        """把游戏窗口提到前台。
 
-        已废弃：现在截图走 PrintWindow，不需要窗口在前台；点击也不要求前台。
-        保留空实现只为兼容旧调用点。
+        截图不需要前台（走 PrintWindow），但点击需要：Unity New Input System
+        走 Raw Input，只认前台窗口的输入，后台窗口收到的 SendInput 会被丢弃。
+        这条曾经被写成「已废弃」的空实现，导致游戏在后台时点击静默无效——
+        实测外援页坐标完全正确、点击发出去了、页面却不动，看起来像游戏卡死。
         """
+        mlgg.core.window.activate(self.hwnd)
 
     def grab(self) -> Frame:
         # PrintWindow 截图：窗口被遮挡、不在前台都能拿到内容，不打断用户
@@ -293,6 +317,31 @@ class Session:
             return
         # 统一走光标还原版：点完立刻把光标放回原位，不打断用户操作鼠标
         mlgg.core.input.click_norm_preserving_cursor(self.rect, nx, ny)
+
+    def click_and_wait(
+        self,
+        pos: tuple[float, float],
+        page: mlgg.vision.states.Page,
+        timeout: float = ACTION_TIMEOUT,
+    ) -> mlgg.vision.states.Page | None:
+        """点击并等页面变化；点了没反应就置前重点一次。
+
+        默认先不置前，尽量不打断用户。只有第一次点击无效时才抢一次前台——
+        那种情况下不置前就一直卡着，代价更大。
+
+        返回变化后的页面，仍没变化返回 None。
+        """
+        self.click_norm(*pos)
+        changed = self.wait_page_change(page, timeout)
+        if changed is not None:
+            return changed
+        if not self.activate:
+            return None
+        print("  点击无效，置前重试", flush=True)
+        self.ensure_foreground()
+        time.sleep(0.5)
+        self.click_norm(*pos)
+        return self.wait_page_change(page, timeout)
 
     def click_norm_plain(self, nx: float, ny: float) -> None:
         """会移动真实光标的版本，仅用于需要人工确认的场景。"""
@@ -416,6 +465,8 @@ def _run_impl(
     same_count = 0
     # 同一处卡死已尝试的恢复次数：1 次点首页，之后重启游戏
     recoveries = 0
+    # 上次触发恢复时的轮次
+    last_recovery_cycle = NO_RECOVERY_YET
     cycles = 0
     errors = 0
     restarts = 0
@@ -509,8 +560,12 @@ def _run_impl(
                 )
             same_count = 0
             last_page = page
-            # 页面真的变了才说明恢复正常，重置升级计数
-            recoveries = 0
+            # 恢复计数不能一见页面变了就归零：点首页脱困必然让页面变化，
+            # 归零等于每次都是从第一级重来，永远升不到「重启游戏」。
+            # 实测卡在遗物页时只触发了 1 次「点首页脱困」，之后再没升级。
+            # 改成恢复之后还要正常推进够 RECOVERY_COOLDOWN 轮才算真恢复。
+            if recoveries_cleared(cycles, last_recovery_cycle):
+                recoveries = 0
         else:
             same_count += 1
 
@@ -544,6 +599,7 @@ def _run_impl(
         # 只有杀进程重开才能恢复。升级策略见 next_recovery_action。
         if same_count > stall_limit:
             recoveries += 1
+            last_recovery_cycle = cycles
             recovery = next_recovery_action(recoveries)
 
             if recovery == "stop":
@@ -662,8 +718,7 @@ def _handle_page(
     if page == mlgg.vision.states.Page.RELIC:
         if not quiet:
             print("  -> 选第一张遗物")
-        sess.click_norm(*RELIC_FIRST_CARD)
-        sess.wait_page_change(page)
+        sess.click_and_wait(RELIC_FIRST_CARD, page)
         return "acted"
 
     # 召唤外援：用户要求不招募，点右下「离开」直接跳过。
@@ -672,8 +727,7 @@ def _handle_page(
     if page == mlgg.vision.states.Page.SUPPORT:
         if not quiet:
             print("  -> 召唤外援页，点「离开」跳过")
-        sess.click_norm(*LEAVE_BTN)
-        time.sleep(1.5)
+        sess.click_and_wait(LEAVE_BTN, page)
         return "acted"
 
     # 迷宫中途商店：用户要求不消费，点「离开」直接走。
@@ -681,8 +735,7 @@ def _handle_page(
     if page == mlgg.vision.states.Page.MID_SHOP:
         if not quiet:
             print("  -> 中途商店页，点「离开」不消费")
-        sess.click_norm(*LEAVE_BTN)
-        time.sleep(1.5)
+        sess.click_and_wait(LEAVE_BTN, page)
         return "acted"
 
     # 随机事件：必须选一个才能推进，选第一个。
@@ -697,14 +750,12 @@ def _handle_page(
     if page == mlgg.vision.states.Page.ROUTE:
         if not quiet:
             print("  -> 确认路线")
-        sess.click_norm(*ROUTE_CONFIRM)
-        sess.wait_page_change(page)
+        sess.click_and_wait(ROUTE_CONFIRM, page)
         return "acted"
     if page == mlgg.vision.states.Page.VICTORY:
         if not quiet:
             print("  -> 下一步")
-        sess.click_norm(*NEXT_STEP)
-        sess.wait_page_change(page)
+        sess.click_and_wait(NEXT_STEP, page)
         return "acted"
     if page == mlgg.vision.states.Page.SHOP:
         # 探索结束的结算页。龙宫矿（右上角资源）必须花到 0 才能退出，
@@ -750,14 +801,12 @@ def _handle_page(
     if page == mlgg.vision.states.Page.MAZE_HOME:
         if not quiet:
             print("  -> 探索准备")
-        sess.click_norm(*EXPLORE_PREPARE)
-        sess.wait_page_change(page)
+        sess.click_and_wait(EXPLORE_PREPARE, page)
         return "acted"
     if page == mlgg.vision.states.Page.STAGE_PREP:
         if not quiet:
             print("  -> 开始探索")
-        sess.click_norm(*EXPLORE_START)
-        sess.wait_page_change(page)
+        sess.click_and_wait(EXPLORE_START, page)
         return "acted"
 
     if not quiet:

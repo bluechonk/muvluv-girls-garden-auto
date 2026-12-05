@@ -13,7 +13,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from mlgg.bot.loop import MAX_GAME_RESTARTS, next_recovery_action  # noqa: E402
+from mlgg.bot.loop import (  # noqa: E402
+    MAX_GAME_RESTARTS,
+    NO_RECOVERY_YET,
+    RECOVERY_COOLDOWN,
+    next_recovery_action,
+    recoveries_cleared,
+)
 
 
 class RecoveryTest(unittest.TestCase):
@@ -41,6 +47,33 @@ class RecoveryTest(unittest.TestCase):
             [next_recovery_action(n) for n in range(1, 4)],
             ["home", "restart", "restart"],
         )
+
+
+class RecoveryCooldownTest(unittest.TestCase):
+    """恢复计数的归零条件。
+
+    实测踩过：归零条件写成「页面变了」，而点首页脱困必然让页面变化，
+    于是每次恢复都从第一级重来，永远升不到重启。
+    卡在遗物页的长跑日志里只出现了一次「点首页脱困」，之后再没升级。
+    """
+
+    def test_not_cleared_right_after_recovery(self):
+        """刚恢复完的几轮不算恢复成功，计数要留着好继续升级。"""
+        self.assertFalse(recoveries_cleared(cycles=12, last_recovery_cycle=10))
+        self.assertFalse(recoveries_cleared(cycles=18, last_recovery_cycle=10))
+
+    def test_cleared_after_enough_progress(self):
+        """恢复后真正推进够冷却轮次，才认为恢复正常。"""
+        self.assertTrue(
+            recoveries_cleared(cycles=10 + RECOVERY_COOLDOWN + 1, last_recovery_cycle=10)
+        )
+
+    def test_initial_state_counts_as_cooled_down(self):
+        """从未恢复过时（哨兵初值），判定应为已冷却。
+
+        引用 loop 里的同一个常量，避免测试与实现各自写一遍初值后漂移。
+        """
+        self.assertTrue(recoveries_cleared(cycles=0, last_recovery_cycle=NO_RECOVERY_YET))
 
 
 if __name__ == "__main__":
