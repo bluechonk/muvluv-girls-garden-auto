@@ -1,0 +1,204 @@
+"""页面识别回归：用合成帧验证 classify 的每一条判别分支。
+
+为什么不用真实截图：真实截图单张 1.4MB，入库体积大，且降采样会破坏
+left_band 判据（实测 50% 缩放下调装页被判成弹窗）。合成帧可以精确控制
+各 ROI 的像素构成，直接锁住每条判据的阈值与判别顺序。
+
+OCR 被替换成桩：合成帧里没有真实文字，读标题只会得到空串。
+桩返回预设标题，用来覆盖三个浅色页面的分支。
+"""
+
+from __future__ import annotations
+
+import sys
+import types
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+import detect  # noqa: E402
+import states  # noqa: E402
+
+# 实测取色，与真实画面一致
+DARK_BLUE = (20, 30, 90)
+CYAN = (108, 191, 235)
+PINK = (253, 40, 151)
+WHITE = (255, 255, 255)
+GREY = (200, 200, 200)
+DARK = (40, 40, 40)
+
+W, H = 640, 360
+
+
+def build(paint) -> detect.Frame:
+    """按 paint(nx, ny) -> (r, g, b) 逐像素生成帧。"""
+    rgb = bytearray(W * H * 3)
+    for y in range(H):
+        ny = y / H
+        for x in range(W):
+            r, g, b = paint(x / W, ny)
+            i = (y * W + x) * 3
+            rgb[i] = r
+            rgb[i + 1] = g
+            rgb[i + 2] = b
+    return detect.Frame(W, H, bytes(rgb))
+
+
+def band(x0: float, y0: float, x1: float, y1: float, color):
+    """返回一个判断点是否落在矩形内的函数。"""
+
+    def hit(nx: float, ny: float) -> bool:
+        return x0 <= nx <= x1 and y0 <= ny <= y1
+
+    return hit, color
+
+
+class OcrStub:
+    """替换 ocr 模块。标题由用例预设，is_battle 固定返回 False。"""
+
+    def __init__(self, title: str = "", battle: bool = False):
+        self.title = title
+        self.battle = battle
+
+    def install(self) -> None:
+        stub = types.ModuleType("ocr")
+        stub.read_text = lambda frame, roi=None: [self.title] if self.title else []
+        stub.is_battle = lambda frame: self.battle
+        sys.modules["ocr"] = stub
+
+
+def classify_with(frame: detect.Frame, title: str = "", battle: bool = False):
+    OcrStub(title, battle).install()
+    try:
+        return states.classify(frame)
+    finally:
+        sys.modules.pop("ocr", None)
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_loading_full_white(self):
+        """整屏白：加载过场或窗口被白色界面遮挡。"""
+        frame = build(lambda nx, ny: WHITE)
+        page, _ = classify_with(frame)
+        self.assertEqual(page, states.Page.LOADING)
+
+    def test_battle_by_top_ui_blue(self):
+        """暗蓝底 + 右上角青色 SKIP：走快速通道，不需要 OCR。"""
+        skip, color = band(0.86, 0.04, 1.0, 0.14, CYAN)
+        frame = build(lambda nx, ny: color if skip(nx, ny) else DARK_BLUE)
+        page, feat = classify_with(frame)
+        self.assertEqual(page, states.Page.BATTLE)
+        self.assertGreater(feat.top_ui_blue, 0.25)
+
+    def test_relic_dark_blue_no_pink(self):
+        """暗蓝底、右下无粉：遗物选择。"""
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, battle=False)
+        self.assertEqual(page, states.Page.RELIC)
+
+    def test_route_dark_blue_with_pink(self):
+        """暗蓝底 + 右下粉色确认按钮：路线选择。"""
+        btn, color = band(0.78, 0.86, 1.0, 1.0, PINK)
+        frame = build(lambda nx, ny: color if btn(nx, ny) else DARK_BLUE)
+        page, _ = classify_with(frame, battle=False)
+        self.assertEqual(page, states.Page.ROUTE)
+
+    def test_battle_overrides_relic_by_ocr(self):
+        """暗蓝底两种都像时，OCR 读到 TURN 必须判成战斗，不能落进遗物。"""
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, battle=True)
+        self.assertEqual(page, states.Page.BATTLE)
+
+    def test_victory_white_top_with_pink(self):
+        """上部白底 + 右下粉：VICTORY。"""
+        btn, color = band(0.78, 0.86, 1.0, 1.0, PINK)
+        frame = build(lambda nx, ny: color if btn(nx, ny) else (WHITE if ny < 0.5 else DARK))
+        page, feat = classify_with(frame)
+        self.assertEqual(page, states.Page.VICTORY)
+        self.assertGreater(feat.top_white, 0.35)
+
+    def test_shop_by_left_bands(self):
+        """左侧 9 条青色描边 + 中央商品列表 + 右下完成钮：调装页。
+
+        色带数是最关键的判据：首页左侧是整块广告位只有 2~5 条，
+        关卡页左侧大图边框能凑出 7 条，两者都靠这一条排除。
+
+        中央必须带商品卡片而不是整片白：真实调装页 full_white 只有 0.38，
+        整片白会被 full_white > 0.85 的加载判据先吃掉。
+
+        右下「完成」按钮要有描边而不是整片白：真实值 finish_btn≈0.69，
+        整片白会撞上 VICTORY 结算动画判据（finish_btn>0.8 且中央白>0.55）。
+        """
+        bands = [(0.20 + i * 0.06, 0.20 + i * 0.06 + 0.025) for i in range(9)]
+        # 商品行：灰底卡片 + 右侧品红购买按钮，五行
+        rows = [(0.24 + i * 0.10, 0.24 + i * 0.10 + 0.07) for i in range(5)]
+
+        def paint(nx, ny):
+            # 右下完成按钮：白底 + 灰描边。必须先判，否则会被下面的底栏判据吞掉
+            if 0.82 <= nx <= 0.99 and 0.90 <= ny <= 0.96:
+                edge = nx < 0.835 or nx > 0.975 or ny < 0.907 or ny > 0.953
+                return GREY if edge else WHITE
+            if ny < 0.10 or ny >= 0.90:
+                return WHITE
+            if 0.005 <= nx <= 0.125:
+                for y0, y1 in bands:
+                    if y0 <= ny <= y1:
+                        return CYAN
+                return GREY
+            for y0, y1 in rows:
+                if y0 <= ny <= y1:
+                    return PINK if 0.72 <= nx <= 0.92 else GREY
+            return WHITE
+
+        page, feat = classify_with(build(paint))
+        self.assertEqual(page, states.Page.SHOP)
+        self.assertGreaterEqual(feat.left_band, 8)
+
+    def test_dialog_popup_beats_loading(self):
+        """顶部蓝条 + 底部粉按钮的确认框：必须判弹窗，不能被加载插画吃掉。
+
+        这类弹窗盖住底层页面后没有标题栏与导航栏，正是加载插画的判据，
+        判别顺序写反会让循环只等待不处理（实测卡了 15 次轮询）。
+        """
+        bar, bar_color = band(0.24, 0.19, 0.76, 0.28, CYAN)
+        btn, btn_color = band(0.52, 0.74, 0.68, 0.80, PINK)
+
+        def paint(nx, ny):
+            if bar(nx, ny):
+                return bar_color
+            if btn(nx, ny):
+                return btn_color
+            return DARK
+
+        page, feat = classify_with(build(paint))
+        self.assertEqual(page, states.Page.POPUP)
+        self.assertGreater(feat.dialog_bar, 0.5)
+        self.assertGreater(feat.dialog_btn, 0.3)
+
+    def test_stage_prep_by_bottom_pink(self):
+        """浅色顶栏 + 右下粉：关卡准备页。"""
+        btn, color = band(0.78, 0.86, 1.0, 1.0, PINK)
+        frame = build(lambda nx, ny: color if btn(nx, ny) else (WHITE if ny >= 0.90 else GREY))
+        page, feat = classify_with(frame)
+        self.assertEqual(page, states.Page.STAGE_PREP)
+        self.assertGreater(feat.bottom_pink, 0.15)
+
+    def _light_page(self, title: str) -> states.Page:
+        frame = build(lambda nx, ny: WHITE if ny >= 0.90 else GREY)
+        page, _ = classify_with(frame, title=title)
+        return page
+
+    def test_light_pages_split_by_title(self):
+        """三个浅色页面颜色特征重叠，只能靠左上角标题区分。"""
+        self.assertEqual(self._light_page("迷宫探索"), states.Page.MAZE_HOME)
+        self.assertEqual(self._light_page("关卡"), states.Page.STAGE_MENU)
+        self.assertEqual(self._light_page("指挥官 RANK"), states.Page.HOME)
+
+    def test_light_page_falls_back_to_maze_home(self):
+        """标题读不出时退回 MAZE_HOME：它是导航链路的终点，误判影响最小。"""
+        self.assertEqual(self._light_page(""), states.Page.MAZE_HOME)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

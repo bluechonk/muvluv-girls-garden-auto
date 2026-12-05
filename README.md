@@ -1,12 +1,97 @@
 # Muv-Luv 少女庭园 外置 RPA
 
-对《Muv-Luv 少女庭园》做外置自动化，不修改、不注入游戏本体，只通过窗口截图与鼠标键盘操作驱动。
+对《Muv-Luv 少女庭园》做外置自动化，不修改、不注入游戏本体，只通过窗口截图与鼠标操作驱动。
 
-完整技术路线、实测环境与坐标体系见 [docs/README.md](docs/README.md)。
+面向的玩法是刷迷宫：进迷宫 → 打完 → 结算页把本次探索专属资源「龙宫矿」花光 →
+退出 → 再来一轮，全自动。
+
+完整技术路线、实测环境、坐标体系与判据表见 [docs/README.md](docs/README.md)。
+
+## 特点
+
+- **不抢鼠标**：点击用合并的单次 `SendInput` 完成，7ms 内移动、按下、抬起、还原，
+  光标回读位置与点击前一致。截图走 `PrintWindow`，游戏被完全遮挡时仍能识别。
+- **不碰游戏内存**：纯外置。进程枚举、窗口枚举、GDI 截图、输入注入，全部走 Win32 API。
+- **资源必须花光**：右上角龙宫矿是本次探索的专属资源，退出时剩余会被系统回收。
+  程序用 OCR 读数值，只有明确读出 0 才点「完成」，读不到就按未归零处理。
+- **长跑加固**：单轮异常只计数不终止；窗口句柄失效自动重新获取；游戏崩溃自动重启回主页；
+  卡死时点首页 tab 脱困。
 
 ## 快速开始
 
+需要 Windows（依赖 Win32 API）、Python 3.10+、[uv](https://docs.astral.sh/uv/)。
+
 ```bash
-uv run --no-project python src/mlgg.py geo --activate
-uv run --no-project python src/mlgg.py selftest --activate
+uv sync
 ```
+
+```bash
+# 查看游戏窗口几何
+uv run --no-project python src/mlgg.py geo --activate
+
+# 验证坐标链路（只移动不点击，无副作用）
+uv run --no-project python src/mlgg.py selftest --activate
+
+# 按客户区截图
+uv run --no-project python src/mlgg.py shot --out .tmp/shot.png --activate
+
+# 归一化坐标点击
+uv run --no-project python src/mlgg.py click 0.895 0.848 --activate
+```
+
+## 自动刷迷宫
+
+游戏需已启动并登录。程序会自己清理启动弹窗、找到窗口、从当前页面推进到迷宫循环。
+
+```bash
+# 跑 50 轮
+uv run --no-project python src/auto_loop.py --max-cycles 50
+
+# 按时间跑 1 小时
+uv run --no-project python src/auto_loop.py --hours 1 --max-cycles 10000
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--max-cycles` | 动作轮次上限，安全阀 |
+| `--hours` | 按时间运行，到点正常退出 |
+| `--stall-limit` | 同一页面连续多少次无变化判定卡死，默认 15 |
+| `--no-restart` | 游戏崩溃时不自动重启 |
+| `--quiet` | 只输出关键事件 |
+
+页面与动作的对应关系：
+
+| 页面 | 动作 |
+| --- | --- |
+| 战斗 | 点右上角 SKIP 直接跳结算 |
+| 遗物选择 | 点第一张卡 |
+| 路线选择 | 点右下确认 |
+| VICTORY | 点下一步 |
+| 调装（结算） | 按优先级购买，龙宫矿花到 0 才点完成 |
+| 弹窗 | 点右上角 X；带粉色主按钮的是重新登录，回标题重登 |
+
+调装页购买优先级：每日（技能报告II → 技能报告I）→ 采掘（资金 / 训练报告 / 技术报告）→
+圣遗物 → 类型装备。每个 tab 开始前都把倍率拉到 MAX。
+
+## 测试
+
+```bash
+uv run --no-project python -m unittest discover -s tests -v
+```
+
+`tests/test_geometry.py` 覆盖坐标换算与购买判据，不依赖 Windows API。
+`tests/test_classify.py` 用合成帧覆盖页面识别的每条判别分支，需在 Windows 上跑
+（`states` 经 `detect` 依赖 `ctypes.WinDLL`）。
+
+不用真实截图做回归：单张 1.4MB，且降采样会破坏 `left_band` 判据（实测 50% 缩放下
+调装页被判成弹窗）。合成帧能精确控制各 ROI 的像素构成，直接把阈值与判别顺序锁住。
+
+## 贡献
+
+`main` 受保护，禁止直推。改动走特性分支 + PR + CI + Squash Merge。
+详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 免责声明
+
+仅供个人学习自动化技术使用。使用前请自行确认不违反游戏的服务条款。
+本工具不修改游戏文件、不读取游戏内存、不修改网络数据。
