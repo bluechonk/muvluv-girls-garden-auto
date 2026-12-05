@@ -79,9 +79,12 @@ uv run --no-project python src/auto_loop.py --hours 1 --max-cycles 10000
 uv run --no-project python -m unittest discover -s tests -v
 ```
 
-`tests/test_geometry.py` 覆盖坐标换算与购买判据，不依赖 Windows API。
-`tests/test_classify.py` 用合成帧覆盖页面识别的每条判别分支，需在 Windows 上跑
-（`states` 经 `detect` 依赖 `ctypes.WinDLL`）。
+`tests/test_geometry.py` 覆盖坐标换算与购买判据。
+`tests/test_classify.py` 用合成帧覆盖页面识别的每条判别分支。
+
+两套都必须在 Windows 上跑：`rpa_core`、`detect`、`screen_capture` 在模块顶层就调
+`ctypes.WinDLL`，Linux 上 import 阶段直接抛 `AttributeError`。CI 里 ubuntu job
+只做语法编译，单测全部放 windows-latest。
 
 不用真实截图做回归：单张 1.4MB，且降采样会破坏 `left_band` 判据（实测 50% 缩放下
 调装页被判成弹窗）。合成帧能精确控制各 ROI 的像素构成，直接把阈值与判别顺序锁住。
