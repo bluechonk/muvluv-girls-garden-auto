@@ -1,11 +1,17 @@
 [project]
 name = "muvluv-girls-garden-auto"
 version = "0.1.0"
-description = "Muv-Luv 少女庭园 外置 RPA 自动化辅助"
+description = "Muv-Luv 少女庭园 外置 RPA 自动化辅助：不注入游戏本体，靠截图识别与鼠标注入驱动刷迷宫"
+readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
     "rapidocr-onnxruntime>=1.4.4",
 ]
+
+[project.urls]
+Homepage = "https://github.com/bluechonk/muvluv-girls-garden-auto"
+Issues = "https://github.com/bluechonk/muvluv-girls-garden-auto/issues"
 
 [project.scripts]
 mlgg-window = "game_window:main"

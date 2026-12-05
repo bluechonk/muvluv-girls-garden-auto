@@ -4,5 +4,18 @@ __pycache__/
 *.pyc
 .uv/
 
+# 构建产物
+dist/
+build/
+*.egg-info/
+node_modules/
+
 # 运行时状态缓存，不入库
 config/shop_state.json
+
+# 本地环境与凭据
+.env
+.env.*
+!.env.example
+*.pem
+*.key
