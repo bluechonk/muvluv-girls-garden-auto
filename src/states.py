@@ -36,6 +36,11 @@ class Page(str, Enum):
     MAZE_HOME = "maze_home"
     STAGE_PREP = "stage_prep"
     SHOP = "shop"
+    # 迷宫途中的三个分支页面，都靠左上角标题 OCR 区分。
+    # 用户规则：外援与消费一律直接离开，不选不买。
+    SUPPORT = "support"
+    EVENT = "event"
+    MID_SHOP = "mid_shop"
     POPUP = "popup"
     LOADING = "loading"
     UNKNOWN = "unknown"
@@ -43,6 +48,14 @@ class Page(str, Enum):
 
 # 左上角标题区域（归一化），各页面标题文字在此
 TITLE_ROI = (0.03, 0.01, 0.35, 0.09)
+
+# 迷宫途中分支页面的标题关键词。参考 MuvLuvAssist 的 badge 文字分类，
+# 它的枚举里对应 SELECT_HELPER / EVENT / SHOP 三类。
+# 用「任一命中」而不是精确相等：OCR 会把空格和标点吃掉，
+# 实测中文标题里还可能夹带装饰字符。
+SUPPORT_TITLES = ("召唤", "外援", "支援", "助战", "SUPPORT", "HELPER")
+EVENT_TITLES = ("事件", "EVENT", "遭遇", "抉择")
+MID_SHOP_TITLES = ("商店", "购买", "SHOP", "补给")
 
 
 def read_title(frame: Frame) -> str:
@@ -76,6 +89,135 @@ def classify_light_page(frame: Frame) -> Page:
         return Page.HOME
     # 标题读不出时，用底部导航栏判断是否为首页（首页有 8 个 tab）
     return Page.MAZE_HOME
+
+
+def classify_maze_branch(frame: Frame, title: str) -> Page | None:
+    """迷宫途中的分支页面：召唤外援 / 随机事件 / 中途商店。
+
+    这三页和遗物、路线一样是暗蓝底，颜色特征分不开，只能靠标题。
+    标题读不到时返回 None，让调用方按遗物/路线处理——那是这两页的
+    默认分支，误判成它们比误判成外援更安全（外援页点「离开」是固定
+    位置，点错会误触其他按钮）。
+
+    命中顺序有讲究：中途商店的标题里可能带「购买」，而外援页的说明
+    文字里也可能出现「购买」，所以先判标题里更独有的词。
+    """
+    if not title:
+        return None
+    upper = title.upper()
+    if any(k in title or k in upper for k in SUPPORT_TITLES):
+        return Page.SUPPORT
+    if any(k in title or k in upper for k in EVENT_TITLES):
+        return Page.EVENT
+    if any(k in title or k in upper for k in MID_SHOP_TITLES):
+        return Page.MID_SHOP
+    return None
+
+
+def _x_score(mask: bytearray, W: int, cx: int, cy: int, size: int) -> int:
+    """以 (cx,cy) 为中心、边长 size 的窗口打 X 形匹配分。
+
+    放在 states 里而不是 popup 里：classify 要用它判弹窗，而 popup 又要用
+    classify 判页面，两边互相引用会形成循环导入。
+
+    X 的两条臂约 4~5px 宽，三条判据缺一不可：
+
+    1. 对角线覆盖率：沿两条对角线采样，每点 ±1px 内有白像素。
+    2. 臂是实心的：每个采样点周围 3×3 里至少 6 个白像素。
+       实测散落的白字噪点也能凑出高覆盖率（每行只有 1~2 个孤立白点），
+       但凑不出实心臂。这一条是区分「X」和「白色文字」的关键。
+    3. 四角必须空：X 的四角是背景，实心图标的四角是白的。
+    """
+    half = size // 2
+    rows = len(mask) // W
+    hits = total = solid_hits = 0
+    best_run = run = 0
+
+    def white(x: int, y: int) -> bool:
+        return 0 <= x < W and 0 <= y < rows and mask[y * W + x] == 1
+
+    for i in range(-half, half + 1):
+        for sign in (1, -1):
+            x = cx + i * sign
+            y = cy + i
+            total += 1
+            found = any(
+                white(x + dx, y + dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+            )
+            if found:
+                hits += 1
+                run += 1
+                best_run = max(best_run, run)
+                cnt = sum(
+                    1 for dy in (-1, 0, 1) for dx in (-1, 0, 1) if white(x + dx, y + dy)
+                )
+                if cnt >= 6:
+                    solid_hits += 1
+            else:
+                run = 0
+
+    if total == 0:
+        return 0
+    diag_ratio = hits / total
+    solid_ratio = solid_hits / total
+
+    corner_hits = 0
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            if white(cx + sx * half, cy + sy * half):
+                corner_hits += 1
+
+    # 实测真实 X：diag≈0.88~0.96，solid≈0.85+，best_run≈size*0.9
+    # 实测白字噪点：diag 能到 0.85，但 solid 通常 < 0.2
+    if diag_ratio < 0.80 or solid_ratio < 0.70 or best_run < size * 0.6 or corner_hits > 1:
+        return 0
+    return int(diag_ratio * 100)
+
+
+def find_close_x(frame: Frame) -> tuple[float, float] | None:
+    """在右上角找白色 X 关闭按钮，返回归一化中心坐标。
+
+    窗口尺寸要扫多个值：实测限时商店弹窗的 X 是 34×32px（客户区 1303x733），
+    固定 size=40 时窗口四角落在 X 外面，四角判据直接判 0 分——
+    这就是早期「扫遍 121 张截图一张都找不到」的原因。
+
+    实测校准（.tmp/stuck_now.png）：
+      size=32 -> 93~96 分；size=34 -> 88~91 分；size=36 -> 83~86 分
+      size=40 及以上 -> 0 分
+    负样本（首页、关卡菜单、调装页、遗物页）全部 0 分。
+    """
+    W, H = frame.width, frame.height
+    xa, ya = int(0.88 * W), int(0.01 * H)
+    xb, yb = W - 1, int(0.15 * H)
+
+    mask = bytearray(W * H)
+    for y in range(ya, yb + 1):
+        base = y * W
+        for x in range(xa, xb + 1):
+            r, g, b = frame.pixel(x, y)
+            if r > 210 and g > 210 and b > 210:
+                mask[base + x] = 1
+
+    best: tuple[int, int, int] | None = None
+    for size in (30, 32, 34, 36, 38):
+        half = size // 2
+        for cy in range(ya + half, yb - half, 2):
+            for cx in range(xa + half, xb - half, 2):
+                score = _x_score(mask, W, cx, cy, size)
+                if score > 0 and (best is None or score > best[0]):
+                    best = (score, cx, cy)
+
+    if best is None:
+        return None
+    score, cx, cy = best
+    if score < 85:
+        return None
+    return (cx / (W - 1), cy / (H - 1))
+
+
+def has_close_x(frame: Frame) -> bool:
+    """右上角是否有可关闭的 X。"""
+    return find_close_x(frame) is not None
 
 
 def hsv(r: int, g: int, b: int) -> tuple[float, float, float]:
@@ -205,6 +347,14 @@ def classify(frame: Frame) -> tuple[Page, Features]:
     if f.dialog_bar > 0.5 and f.dialog_btn > 0.3:
         return Page.POPUP, f
 
+    # 带右上角 X 的浮层弹窗（限时商店、公告、活动提示等）。
+    # 这类弹窗盖住整页后同样没有标题栏和导航栏，会被下面的加载判据吃掉。
+    # 实测限时商店弹窗：title_bar=0.00 nav_bar=0.00 top_dark_blue=0.05，
+    # 三个条件全中加载插画判据，循环连等 15 次轮询、脱困后又立刻卡回来。
+    # 有 X 就一定是可关闭的浮层，这条判据比任何颜色特征都硬。
+    if has_close_x(frame):
+        return Page.POPUP, f
+
     # 加载过场插画：整屏角色立绘，没有 UI 框架。
     # 这类画面中央白度可能很高（浅色立绘），会被误判成弹窗，
     # 但它没有左上标题栏、也没有底部导航栏，靠这两点区分。
@@ -241,8 +391,9 @@ def classify(frame: Frame) -> tuple[Page, Features]:
     if f.center_white > 0.45 and f.bottom_pink < 0.10 and f.finish_btn < 0.8:
         return Page.POPUP, f
 
-    # 暗蓝底：战斗、遗物、路线三者都落在这里。先用颜色粗分，
-    # 但战斗页会因光照混进遗物/路线的特征区间，所以这一档统一交给 OCR 复核。
+    # 暗蓝底：战斗、遗物、路线、以及迷宫途中三个分支页都落在这里。
+    # 先用颜色粗分，但战斗页会因光照混进遗物/路线的特征区间，
+    # 所以这一档统一交给 OCR 复核。
     if f.top_dark_blue >= 0.25:
         # 路线选择右下有粉色确认按钮，遗物选择没有
         guess = Page.ROUTE if f.bottom_pink > 0.15 else Page.RELIC
@@ -254,6 +405,11 @@ def classify(frame: Frame) -> tuple[Page, Features]:
         except Exception:
             # OCR 不可用时退回颜色判断，宁可漏判战斗也不误判成别的页
             pass
+        # 召唤外援 / 随机事件 / 中途商店三页与遗物、路线同为暗蓝底，
+        # 颜色上分不开，只能读标题。读不到就退回 guess。
+        branch = classify_maze_branch(frame, read_title(frame))
+        if branch is not None:
+            return branch, f
         return guess, f
 
     # 非暗蓝底的常规页面

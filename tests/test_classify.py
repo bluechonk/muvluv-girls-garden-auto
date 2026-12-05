@@ -199,6 +199,89 @@ class ClassifyTest(unittest.TestCase):
         """标题读不出时退回 MAZE_HOME：它是导航链路的终点，误判影响最小。"""
         self.assertEqual(self._light_page(""), states.Page.MAZE_HOME)
 
+    # ---------- 迷宫途中三个分支页面 ----------
+
+    def _dark_page(self, title: str) -> states.Page:
+        """暗蓝底 + 指定标题：分支页面都落在这个区间。"""
+        frame = build(lambda nx, ny: DARK_BLUE)
+        page, _ = classify_with(frame, title=title)
+        return page
+
+    def test_support_page_by_title(self):
+        """召唤外援页：暗蓝底，靠标题里的「召唤」「外援」区分。
+
+        用户规则是直接离开、不招募，所以必须先能认出它——
+        认不出就会落到遗物页的处理逻辑，去点第一张卡（那里没有卡）。
+        """
+        for title in ("召唤外援", "支援角色", "SELECT HELPER", "SUPPORT"):
+            self.assertEqual(self._dark_page(title), states.Page.SUPPORT, title)
+
+    def test_event_page_by_title(self):
+        """随机事件页：标题含「事件」「EVENT」等。"""
+        for title in ("随机事件", "EVENT", "遭遇"):
+            self.assertEqual(self._dark_page(title), states.Page.EVENT, title)
+
+    def test_mid_shop_page_by_title(self):
+        """中途商店页：标题含「商店」「SHOP」等。用户规则是不消费直接离开。"""
+        for title in ("商店", "SHOP", "补给"):
+            self.assertEqual(self._dark_page(title), states.Page.MID_SHOP, title)
+
+    def test_branch_page_falls_back_to_relic(self):
+        """标题读不出时不能瞎猜成外援/事件/商店，退回遗物处理。
+
+        外援页的「离开」在固定坐标，误判成外援会去点那个位置，
+        在遗物页上点到的是空白区域，白白浪费一轮。
+        """
+        self.assertEqual(self._dark_page(""), states.Page.RELIC)
+
+    def test_branch_does_not_swallow_route(self):
+        """路线页右下有粉按钮，仍要判成路线，不能被分支判据抢走。"""
+        btn, color = band(0.78, 0.86, 1.0, 1.0, PINK)
+        frame = build(lambda nx, ny: color if btn(nx, ny) else DARK_BLUE)
+        page, _ = classify_with(frame, title="")
+        self.assertEqual(page, states.Page.ROUTE)
+
+    # ---------- 右上角 X：弹窗浮层识别 ----------
+
+    def _x_frame(self, with_x: bool) -> detect.Frame:
+        """构造带/不带右上角 X 的暗色画面。
+
+        X 用两条 4px 宽的实心对角线画出来，与实测截图
+        （.tmp/stuck_now.png，34×32px，臂宽 4~5px）一致。
+        """
+        cx, cy, half = int(0.966 * W), int(0.0587 * H), 17
+
+        def paint(nx: float, ny: float):
+            px, py = nx * W, ny * H
+            if with_x and abs(px - cx) <= half and abs(py - cy) <= half:
+                # 两条对角线：|dx| ≈ |dy|，臂宽 4px
+                if abs(abs(px - cx) - abs(py - cy)) <= 2:
+                    return WHITE
+            return DARK_BLUE
+
+        return build(paint)
+
+    def test_close_x_detected(self):
+        """带右上角 X 的画面必须能定位到 X。"""
+        btn = states.find_close_x(self._x_frame(True))
+        self.assertIsNotNone(btn)
+        assert btn is not None
+        self.assertAlmostEqual(btn[0], 0.966, places=2)
+        self.assertAlmostEqual(btn[1], 0.059, places=2)
+
+    def test_close_x_absent(self):
+        """没有 X 的画面不能报出位置，否则会去点空白处。"""
+        self.assertIsNone(states.find_close_x(self._x_frame(False)))
+
+    def test_float_popup_classified_as_popup(self):
+        """带 X 的浮层弹窗必须判成 POPUP，不能被加载插画判据吃掉。
+
+        实测限时商店弹窗：title_bar=0.00 nav_bar=0.00 top_dark_blue=0.05，
+        三个条件全中加载判据，循环连等 15 次轮询、脱困后又立刻卡回来。
+        """
+        page, _ = classify_with(self._x_frame(True))
+        self.assertEqual(page, states.Page.POPUP)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
