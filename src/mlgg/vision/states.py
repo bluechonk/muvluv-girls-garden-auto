@@ -64,12 +64,15 @@ class Page(str, Enum):
     SUPPORT = "support"
     EVENT = "event"
     MID_SHOP = "mid_shop"
+    DEFEAT = "defeat"
     POPUP = "popup"
     LOADING = "loading"
     UNKNOWN = "unknown"
 
 
 # ---------------------------------------------------------------- 文字指纹
+
+DEFEAT_TITLES = ("战败", "DEFEAT", "DEFERT", "TRY AGAIN", "RETIRE")
 
 # 文字规则分两组，按页面底色分层——这是被实测逼出来的：
 # 「商店」既可能是首页的商店 tab（浅色页），也可能是迷宫中途的商店（暗蓝页），
@@ -79,6 +82,11 @@ class Page(str, Enum):
 TEXT_RULES_ALWAYS: tuple[tuple[Page, str, tuple[str, ...]], ...] = (
     # 右上 HUD 有回合数或跳过按钮，只可能是战斗
     (Page.BATTLE, "hud", ("TURN", "SKIP", "X3", "X10", "X2")),
+    # 战败横幅。必须排在结算类判据之前——两者都是大字横幅加右下按钮，
+    # 但战败点「下一步」是回大厅重试，结算点「下一步」是进遗物选择，
+    # 判错方向会白跑一趟。
+    (Page.DEFEAT, "cave", DEFEAT_TITLES),
+    (Page.DEFEAT, "title", DEFEAT_TITLES),
     # 迷宫分支页的中上大字
     (Page.RELIC, "cave", ("遗物",)),
     (Page.ROUTE, "cave", ("路线",)),
@@ -100,6 +108,11 @@ TEXT_RULES_LIGHT: tuple[tuple[Page, str, tuple[str, ...]], ...] = (
     (Page.HOME, "title", ("指挥官", "RANK", "商店", "道具", "学员",
                           "招募", "社团", "剧情", "编队", "宿舍")),
 )
+
+# 战败横幅。参考实现连 OCR 误读形式一起收（DEFERT 是 DEFEAT 的常见误识），
+# 中文实测可能是「战败」「挑战失败」。
+# 注意不能只写「失败」——登录失败、连接失败的提示里也有这两个字，
+# 那些属于标题页状态，误判成战败会去点不存在的按钮。
 
 # 右下只有「离开」可点的两类页面（用户规则：一律离开，不选不买）
 LEAVE_TEXTS = ("离开", "離開", "LEAVE", "EXIT")

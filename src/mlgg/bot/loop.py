@@ -811,6 +811,14 @@ def _handle_page(
         time.sleep(1.2)
         return "acted"
 
+    # 战败：点右下「下一步」回大厅。龙宫矿随本次探索一起作废，
+    # 但必须把流程推下去，否则会一直停在战败页反复判同一页。
+    if page == mlgg.vision.states.Page.DEFEAT:
+        if not quiet:
+            print("  -> 战败，点下一步回大厅")
+        sess.click_and_wait(NEXT_STEP, page)
+        return "acted"
+
     if page == mlgg.vision.states.Page.RELIC:
         if not quiet:
             print("  -> 选第一张遗物")
