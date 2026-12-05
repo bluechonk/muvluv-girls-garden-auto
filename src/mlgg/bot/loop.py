@@ -74,9 +74,11 @@ ACTION_TIMEOUT = 6.0
 # 游戏不在前台时，点击前最多等多久。
 # Unity New Input System 走 Raw Input 只认前台窗口，而点击非前台窗口
 # 会让 Windows 自动激活它——所以「既在后台又能被点」做不到。
-# 用户选择：不在前台就暂停等待，绝不主动抢焦点。
-# 超时后放弃本轮（而不是硬点），避免用户长时间没回来时死等。
-FOREGROUND_WAIT = 120.0
+# 用户选定策略：不在前台就暂停，绝不主动抢焦点。代价是不能边用电脑边挂机，
+# 要跑就得把游戏留在前台。
+# 默认几乎无限等（由停止指令退出）：用户切走多久都不该自作主张停循环，
+# 也不该每隔两分钟刷一行日志。
+FOREGROUND_WAIT = 24 * 3600.0
 
 # 多久没有完成新一轮探索就判定卡住。
 # 不能只靠 same_count：结算页会在 victory <-> loading 之间反复抖动，
@@ -344,11 +346,15 @@ class Session:
         if timeout is None:
             timeout = FOREGROUND_WAIT
 
-        self.waiting_foreground = False
         if self.is_foreground():
+            # 从等待中恢复时才打这行，避免用户切回来时看到一堆重复日志
+            if self.waiting_foreground:
+                print("  游戏已回到前台，继续", flush=True)
             self.waiting_foreground = False
             return True
-        print("  游戏不在前台，暂停点击等待切回", flush=True)
+        if not self.waiting_foreground:
+            print("  游戏不在前台，暂停点击等待切回（不会主动抢焦点）", flush=True)
+        self.waiting_foreground = True
         deadline = time.time() + timeout
         while time.time() < deadline:
             # 收到停止指令就立刻结束等待，否则最长要干等 120 秒
@@ -360,7 +366,7 @@ class Session:
                 print("  游戏已回到前台，继续", flush=True)
                 return True
             time.sleep(0.5)
-        print(f"  等待前台超时（{timeout:.0f}s），跳过本轮点击", flush=True)
+        print(f"  等待前台超时（{timeout:.0f}s），放弃本轮", flush=True)
         self.waiting_foreground = True
         return False
 
@@ -660,9 +666,12 @@ def _run_impl(
             same_count = 0
             continue
         if action_result == "acted":
-            cycles += 1
-            st.cycles = cycles
-            last_progress = time.time()
+            # 因为游戏在后台而根本没点出去时，不算推进了一轮——
+            # 否则等待期间轮次会一直涨，轮次上限形同虚设。
+            if not sess.waiting_foreground:
+                cycles += 1
+                st.cycles = cycles
+                last_progress = time.time()
             # 这里不能重置 same_count。它衡量的是「页面有没有变」，
             # 而「点了但页面没变」恰恰是卡住的表现。之前在这里清零，
             # 导致游戏卡在 LOADING 时卡死检测永远到不了阈值，
