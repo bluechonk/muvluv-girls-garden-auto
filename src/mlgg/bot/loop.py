@@ -78,6 +78,12 @@ ACTION_TIMEOUT = 6.0
 # 超时后放弃本轮（而不是硬点），避免用户长时间没回来时死等。
 FOREGROUND_WAIT = 120.0
 
+# 多久没有完成新一轮探索就判定卡住。
+# 不能只靠 same_count：结算页会在 victory <-> loading 之间反复抖动，
+# 每次抖动都把 same_count 归零，实测重试 16 次都没触发恢复。
+# 用「有没有推进轮次」这个不受抖动影响的指标兜底。
+STALL_PROGRESS_TIME = 150.0
+
 # 卡死时最多重启几次游戏进程。再多说明不是偶发卡顿而是稳定复现的问题，
 # 继续重启只会无限空转，该停下来交人工。
 MAX_GAME_RESTARTS = 3
@@ -531,6 +537,8 @@ def _run_impl(
     recoveries = 0
     # 上次触发恢复时的轮次
     last_recovery_cycle = NO_RECOVERY_YET
+    # 上次真正推进轮次的时刻，用于不受页面抖动影响的卡死判定
+    last_progress = time.time()
     cycles = 0
     errors = 0
     restarts = 0
@@ -653,23 +661,35 @@ def _run_impl(
         if action_result == "acted":
             cycles += 1
             st.cycles = cycles
+            last_progress = time.time()
             # 这里不能重置 same_count。它衡量的是「页面有没有变」，
             # 而「点了但页面没变」恰恰是卡住的表现。之前在这里清零，
             # 导致游戏卡在 LOADING 时卡死检测永远到不了阈值，
             # 实测连点二十多次「探索准备」空转。
 
         # 因为游戏不在前台而暂停时，不计入卡死——那是用户在忙，不是程序卡住。
+        # 同时把进度时刻推后，避免用户回来后立刻被判定卡住。
         if sess.waiting_foreground:
             same_count = 0
+            last_progress = time.time()
             continue
 
         # 页面长时间不变：先点首页脱困，再不行就重启游戏进程。
         # 游戏卡在 LOADING 转圈时任何点击都没有响应，程序层面无解，
         # 只有杀进程重开才能恢复。升级策略见 next_recovery_action。
-        if same_count > stall_limit:
+        stalled_by_count = same_count > stall_limit
+        stalled_by_time = time.time() - last_progress > STALL_PROGRESS_TIME
+        if stalled_by_count or stalled_by_time:
             recoveries += 1
             last_recovery_cycle = cycles
+            # 重置进度时钟，否则恢复期间会连续触发
+            last_progress = time.time()
             recovery = next_recovery_action(recoveries)
+            reason = (
+                f"停留在 {describe(page)} 超过 {stall_limit} 次轮询"
+                if stalled_by_count
+                else f"{STALL_PROGRESS_TIME:.0f}s 没有推进新一轮探索"
+            )
 
             if recovery == "stop":
                 log(
@@ -681,7 +701,7 @@ def _run_impl(
                 return 5
 
             if recovery == "home":
-                log(f"卡死：停留在 {describe(page)} 超过 {stall_limit} 次轮询，点首页脱困")
+                log(f"卡死：{reason}，点首页脱困")
                 try:
                     sess.click_norm(*mlgg.bot.boot.TAB_HOME)
                     time.sleep(2.0)
@@ -692,10 +712,7 @@ def _run_impl(
             else:
                 restarts += 1
                 st.restarts = restarts
-                log(
-                    f"卡死：点首页无效，第 {restarts} 次重启游戏"
-                    f"（停留在 {describe(page)}）"
-                )
+                log(f"卡死：点首页无效，第 {restarts} 次重启游戏（{reason}）")
                 try:
                     sess.hwnd, sess.rect, sess.offset = mlgg.bot.boot.restart(
                         verbose=not quiet
