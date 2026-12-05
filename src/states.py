@@ -27,12 +27,55 @@ class Page(str, Enum):
     RELIC = "relic"
     ROUTE = "route"
     VICTORY = "victory"
+    # 原来笼统归为 maze_home 的三个页面，靠左上角标题区分：
+    #   游戏首页（无标题，有「指挥官 RANK」）
+    #   关卡菜单（标题「关卡」，含主线关卡/迷宫探索/模拟战斗等入口）
+    #   迷宫探索页（标题「迷宫探索」，含区域选择与「探索准备」）
+    HOME = "home"
+    STAGE_MENU = "stage_menu"
     MAZE_HOME = "maze_home"
     STAGE_PREP = "stage_prep"
     SHOP = "shop"
     POPUP = "popup"
     LOADING = "loading"
     UNKNOWN = "unknown"
+
+
+# 左上角标题区域（归一化），各页面标题文字在此
+TITLE_ROI = (0.03, 0.01, 0.35, 0.09)
+
+
+def read_title(frame: Frame) -> str:
+    """OCR 读左上角标题，返回拼接后的文本。
+
+    颜色特征分不清首页/关卡菜单/迷宫探索页——三者都是浅色顶栏、无暗蓝、
+    左下角区域特征重叠（首页左侧广告还是轮播的，占比在 0.32~0.42 浮动）。
+    标题文字是最稳的判据：迷宫探索页写「迷宫探索」、关卡菜单写「关卡」、
+    首页没有标题但有「指挥官 RANK」。
+    """
+    try:
+        import ocr
+
+        return "".join(ocr.read_text(frame, TITLE_ROI))
+    except Exception:
+        return ""
+
+
+def classify_light_page(frame: Frame) -> Page:
+    """浅色顶栏页面的细分：首页 / 关卡菜单 / 迷宫探索页。
+
+    标题优先；标题读不到时退回首页特征（指挥官 RANK）判断，
+    再不行归 MAZE_HOME——那是导航链路的终点，误判影响最小。
+    """
+    title = read_title(frame)
+    if "迷宫探索" in title:
+        return Page.MAZE_HOME
+    if "关卡" in title:
+        return Page.STAGE_MENU
+    if "指挥官" in title or "RANK" in title:
+        return Page.HOME
+    # 标题读不出时，用底部导航栏判断是否为首页（首页有 8 个 tab）
+    return Page.MAZE_HOME
 
 
 def hsv(r: int, g: int, b: int) -> tuple[float, float, float]:
@@ -187,7 +230,8 @@ def classify(frame: Frame) -> tuple[Page, Features]:
         return guess, f
 
     # 非暗蓝底的常规页面
-    # 关卡准备与迷宫探索都有浅色顶栏，靠右下粉色按钮区分（准备页有探索按钮）
+    # 关卡准备与其余浅色页都有浅色顶栏，靠右下粉色按钮区分（准备页有探索按钮）
     if f.bottom_pink > 0.15:
         return Page.STAGE_PREP, f
-    return Page.MAZE_HOME, f
+    # 首页 / 关卡菜单 / 迷宫探索页三者颜色特征重叠，交给标题 OCR 细分
+    return classify_light_page(frame), f

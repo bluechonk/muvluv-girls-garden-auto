@@ -35,8 +35,15 @@ BATTLE_SKIP = (0.934, 0.0915)
 # 判断弹窗是否带粉色主按钮的区域（重新登录弹窗特征）
 POPUP_BTN_ROI = (0.42, 0.72, 0.58, 0.78)
 
-# 进入主页的标志页面
-HOME_PAGES = {states.Page.MAZE_HOME, states.Page.STAGE_PREP, states.Page.SHOP}
+# 进入主页的标志页面。首页/关卡菜单/迷宫探索页都算「启动完成」，
+# 后续导航由 auto_loop 按页面类型逐步推进。
+HOME_PAGES = {
+    states.Page.HOME,
+    states.Page.STAGE_MENU,
+    states.Page.MAZE_HOME,
+    states.Page.STAGE_PREP,
+    states.Page.SHOP,
+}
 
 # 启动途中可能遇到的、需要按固定按钮推进的页面。
 # 游戏可能停在上次的结算/选择页，光靠「点中央」推不动这些页。
@@ -45,6 +52,10 @@ KNOWN_ADVANCE = {
     states.Page.RELIC: (0.230, 0.492),      # 第一张遗物卡
     states.Page.ROUTE: (0.9094, 0.9139),    # 右下「路线选择」
     states.Page.BATTLE: None,               # 战斗不操作，等自动结束
+    # 浅色三页的推进点：首页→关卡 tab，关卡菜单→迷宫探索入口，迷宫探索页→探索准备
+    states.Page.HOME: (0.5876, 0.949),
+    states.Page.STAGE_MENU: (0.891, 0.310),
+    states.Page.MAZE_HOME: (0.8955, 0.8224),
 }
 
 

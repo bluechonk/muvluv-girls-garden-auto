@@ -33,15 +33,10 @@ NEXT_STEP = (0.9025, 0.929)
 EXPLORE_PREPARE = (0.8955, 0.8224)
 EXPLORE_START = (0.9094, 0.9426)
 
-# maze_home 这一类混了三个界面，按导航顺序列出候选点：
-# 1. 底部「关卡」tab（游戏首页 → 关卡页）
-# 2. 关卡页的「迷宫探索」入口卡片（关卡页 → 迷宫探索页）
-# 3. 迷宫探索页的「探索准备」按钮（迷宫探索页 → 关卡准备）
-MAZE_NAV_POINTS = [
-    (0.5876, 0.949),   # 底部关卡 tab
-    (0.891, 0.310),    # 迷宫探索入口卡片
-    EXPLORE_PREPARE,   # 探索准备按钮
-]
+# 底部导航「关卡」tab（游戏首页 → 关卡菜单）
+TAB_STAGE = (0.5876, 0.949)
+# 关卡菜单页右上「迷宫探索」入口卡片（关卡菜单 → 迷宫探索页）
+STAGE_MAZE_ENTRY = (0.891, 0.310)
 POPUP_CLOSE = (0.963, 0.055)
 # 「确定要结束吗」类确认弹窗的 OK 按钮
 CONFIRM_OK = (0.576, 0.765)
@@ -153,6 +148,8 @@ def describe(page: states.Page) -> str:
         states.Page.RELIC: "遗物选择",
         states.Page.ROUTE: "路线选择",
         states.Page.VICTORY: "战斗结算",
+        states.Page.HOME: "游戏首页",
+        states.Page.STAGE_MENU: "关卡菜单",
         states.Page.MAZE_HOME: "迷宫探索",
         states.Page.STAGE_PREP: "关卡准备",
         states.Page.SHOP: "调装（探索结算）",
@@ -276,14 +273,26 @@ def run(max_cycles: int, stall_limit: int, quiet: bool) -> int:
                 )
                 return 3
             cycles += 1
-        elif page == states.Page.MAZE_HOME:
-            # 这一类实际混了三个界面，按导航顺序依次尝试：
-            # 底部「关卡」tab → 关卡页「迷宫探索」入口 → 迷宫探索页「探索准备」
+        elif page == states.Page.HOME:
+            # 游戏首页：点底部「关卡」tab 进关卡菜单
             if not quiet:
-                print("  -> 导航到迷宫探索（多候选点）")
-            if not sess.try_points(MAZE_NAV_POINTS, page, "maze"):
-                print("  导航失败：候选点均未引起页面变化", flush=True)
-                time.sleep(2.0)
+                print("  -> 底部「关卡」tab")
+            sess.click_norm(*TAB_STAGE)
+            time.sleep(1.8)
+            cycles += 1
+        elif page == states.Page.STAGE_MENU:
+            # 关卡菜单：点右上「迷宫探索」入口卡片
+            if not quiet:
+                print("  -> 迷宫探索入口")
+            sess.click_norm(*STAGE_MAZE_ENTRY)
+            time.sleep(2.5)
+            cycles += 1
+        elif page == states.Page.MAZE_HOME:
+            # 迷宫探索页：点右下「探索准备」进关卡准备
+            if not quiet:
+                print("  -> 探索准备")
+            sess.click_norm(*EXPLORE_PREPARE)
+            sess.wait_page_change(page)
             cycles += 1
         elif page == states.Page.STAGE_PREP:
             # 关卡准备页：点「探索」开始战斗

@@ -33,9 +33,23 @@ def _get_engine():
 
 
 def frame_to_array(frame: detect.Frame) -> np.ndarray:
-    """把 Frame 的 RGB 字节流转成 OpenCV 需要的 HxWx3 数组。"""
-    arr = np.frombuffer(frame._rgb, dtype=np.uint8)
-    return arr.reshape(frame.height, frame.width, 3).copy()
+    """把 Frame 转成 OpenCV 需要的 HxWx3 数组。
+
+    优先用 Frame 自带的 _rgb 缓冲区；没有时退回逐像素读取。
+    直接依赖 _rgb 会让任何只实现 pixel() 的适配器在 OCR 这里静默失败——
+    实测过 read_title 因此返回空串，导致页面被判错。
+    逐像素回退只用于测试桩这类小图场景，生产路径始终走缓冲区。
+    """
+    rgb = getattr(frame, "_rgb", None)
+    if rgb is not None:
+        arr = np.frombuffer(rgb, dtype=np.uint8)
+        return arr.reshape(frame.height, frame.width, 3).copy()
+
+    arr = np.empty((frame.height, frame.width, 3), dtype=np.uint8)
+    for y in range(frame.height):
+        for x in range(frame.width):
+            arr[y, x] = frame.pixel(x, y)
+    return arr
 
 
 def read_text(

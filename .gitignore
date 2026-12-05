@@ -3,3 +3,6 @@
 __pycache__/
 *.pyc
 .uv/
+
+# 运行时状态缓存，不入库
+config/shop_state.json
