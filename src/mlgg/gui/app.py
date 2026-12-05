@@ -112,6 +112,31 @@ class LoopWorker(QObject):
         )
 
 
+class StateWorker(QObject):
+    """在子线程里采集调装页各项状态。
+
+    采集要遍历四个模块加各子 tab，每次切 tab 都得等渲染再 OCR，
+    实测 1~2 分钟。放主线程会冻结界面，所以单独起线程。
+
+    只在循环停止时允许跑：两边都在点同一个窗口，同时点会互相干扰。
+    """
+
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def run(self) -> None:
+        try:
+            import mlgg.bot.shop_state as shop_state
+            from mlgg.bot.loop import Session
+
+            sess = Session(autostart=False)
+            state = shop_state.collect(sess)
+            shop_state.save_cache(state)
+            self.done.emit(state)
+        except Exception as exc:  # noqa: BLE001 - 线程内异常必须回传，否则静默死掉
+            self.failed.emit(str(exc))
+
+
 class PreviewWidget(QLabel):
     """显示游戏客户区画面。
 
@@ -171,6 +196,8 @@ class MainWindow(QMainWindow):
         self._palette = theme.DARK
         self._thread: QThread | None = None
         self._worker: LoopWorker | None = None
+        self._collect_thread: QThread | None = None
+        self._collect_worker: StateWorker | None = None
         self._preview_hwnd = 0
         self._preview_rect = None
         self._preview_offset = (0, 0)
@@ -435,8 +462,83 @@ class MainWindow(QMainWindow):
         self.bought_label = self._kv("本次购买", "0 次")
         lay.addWidget(self.bought_label)
 
+        # 调装状态采集。购买路径已经不再做全页遍历（用户要求「不要一直遍历」），
+        # 但「记录每项等级与可购买性」这个功能要留着，改成手动按需触发。
+        lay.addWidget(self._group_title("调装状态"))
+        self.btn_collect = QPushButton("采集各项等级")
+        self.btn_collect.clicked.connect(self._start_collect)
+        lay.addWidget(self.btn_collect)
+        self.cache_label = QLabel("未采集")
+        self.cache_label.setObjectName("KeyText")
+        lay.addWidget(self.cache_label)
+
+        self.items_label = QLabel("")
+        self.items_label.setObjectName("KeyText")
+        self.items_label.setWordWrap(True)
+        lay.addWidget(self.items_label)
+
         lay.addStretch(1)
         return panel
+
+    # ---------- 调装状态采集 ----------
+
+    def _start_collect(self) -> None:
+        if self._thread is not None and self._thread.isRunning():
+            self._append_log("循环运行中，先停止再采集（避免点击互相干扰）", "warn")
+            return
+        if self._collect_thread is not None and self._collect_thread.isRunning():
+            return
+        self.btn_collect.setEnabled(False)
+        self.btn_collect.setText("采集中…")
+        self._append_log("开始采集调装状态（会遍历四个模块，约 1~2 分钟）", "act")
+
+        worker = StateWorker()
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.done.connect(self._on_collect_done)
+        worker.failed.connect(self._on_collect_failed)
+        worker.done.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        self._collect_worker = worker
+        self._collect_thread = thread
+        thread.start()
+
+    def _on_collect_done(self, state: object) -> None:
+        self.btn_collect.setEnabled(True)
+        self.btn_collect.setText("采集各项等级")
+        self._collect_thread = None
+        self._collect_worker = None
+        if state is None:
+            self.cache_label.setText("采集失败")
+            return
+        import mlgg.bot.shop_state as shop_state
+
+        age = int(time.time() - state.ts)
+        self.cache_label.setText(f"已采集（{age}s 前）")
+        lines = []
+        for key in shop_state.MODULE_ORDER:
+            mod = state.modules.get(key)
+            if mod is None:
+                continue
+            lines.append(f"{mod.label}（{'已满' if mod.filled else '未满'}）")
+            for it in mod.items[:4]:
+                lv = (
+                    f"Lv{it.level}/{it.level_max}"
+                    if it.level is not None
+                    else ("LvMAX" if it.at_max else "-")
+                )
+                lines.append(f"  {it.name[:14]:14s} {lv:10s} {'可买' if it.buyable else '不可买'}")
+        self.items_label.setText("\n".join(lines))
+        self._append_log("调装状态采集完成", "ok")
+
+    def _on_collect_failed(self, msg: str) -> None:
+        self.btn_collect.setEnabled(True)
+        self.btn_collect.setText("采集各项等级")
+        self._collect_thread = None
+        self._collect_worker = None
+        self.cache_label.setText("采集失败")
+        self._append_log(f"采集失败：{msg}", "err")
 
     def _build_log(self) -> QWidget:
         box = QWidget()
@@ -554,6 +656,7 @@ class MainWindow(QMainWindow):
 
         self.btn_run.setEnabled(True)
         self.btn_run.setText("停止循环")
+        self.btn_collect.setEnabled(False)
         self.btn_run.setObjectName("DangerButton")
         self.btn_run.setStyleSheet("")
         self._restyle(self.btn_run)
@@ -575,6 +678,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self, code: int, summary: dict) -> None:
         self.btn_run.setEnabled(True)
         self.btn_run.setText("开始自动循环")
+        self.btn_collect.setEnabled(True)
         self.btn_run.setObjectName("PrimaryButton")
         self._restyle(self.btn_run)
         self._thread = None

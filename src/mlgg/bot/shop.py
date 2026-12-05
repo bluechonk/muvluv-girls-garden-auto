@@ -436,44 +436,29 @@ class Shop:
             total += n
         return total
 
-    def drain(self, max_rounds: int = 15) -> bool:
+    def drain(self, max_rounds: int = 1) -> bool:
         """把龙宫矿花到 0，这是退出探索的硬性前提。
 
-        策略（用户指定）：遍历四个模块（每日 → 采掘 → 圣遗物 → 类型装备），
-        某个模块的某项买不了或已满就换下一个模块，一轮走完还有资源就再来一轮，
-        直到右上角资源真正归零。归零后才允许退出迷宫。
+        策略（用户指定）：不遍历。按优先级盯着第一个能买的项一直点到底，
+        点满或买不动了才前进到下一项；资源一归零立即返回。
 
-        为什么必须循环而不是走一遍：单个模块可能因为「今日购买次数上限」
-        或「素材不足」暂时买不动，但别的模块还能花。只走一遍会带着剩余资源
-        退出，资源被系统回收，等于白打。
+        之前是「四个模块全走一遍，走完再来一轮，最多 15 轮」，
+        还会先做一次全页状态采集（遍历 4 个模块加各子 tab，每个都要 OCR）。
+        实测采集阶段就要一两分钟，而且大部分采集结果用不上——
+        既然只盯着第一个能买的买，就不需要知道全局库存。
 
-        停滞保护：连续两轮资源完全没变，说明所有模块都买不动了（额度耗尽等），
-        此时才停止并告警，交人工处理。
+        单遍足够：每个位置都点到「买不动」为止，走完全部位置还没花完，
+        说明真的花不掉了（额度耗尽或全部满级），再来一轮也一样。
         """
-        import mlgg.bot.shop_state
-
-        # 状态缓存 10 分钟内复用，避免每次进调装页都跑全页 OCR
-        state = mlgg.bot.shop_state.load_cache()
-        if state is not None:
-            age = int(time.time() - state.ts)
-            print(f"  复用 {age}s 前的状态缓存（有效期 {int(mlgg.bot.shop_state.CACHE_TTL)}s）", flush=True)
-            print(mlgg.bot.shop_state.describe(state), flush=True)
-        else:
-            print("  状态缓存过期或不存在，重新采集", flush=True)
-            state = mlgg.bot.shop_state.collect(self.s)
-            mlgg.bot.shop_state.save_cache(state)
-            print(mlgg.bot.shop_state.describe(state), flush=True)
-
         last_value = None
         stagnant = 0
         for round_no in range(max_rounds):
-            frame = self.s.grab()
-            value = read_resource(frame)
+            value = read_resource(self.s.grab())
             self.ore = value
             if value == 0:
                 print(f"  龙宫矿已归零（第 {round_no} 轮）", flush=True)
                 return True
-            print(f"  [第 {round_no} 轮] 龙宫矿剩余 {value if value is not None else '?'}，遍历四模块", flush=True)
+            print(f"  [第 {round_no} 轮] 龙宫矿剩余 {value if value is not None else '?'}，按优先级投第一个能买的项", flush=True)
 
             if last_value is not None and value == last_value:
                 stagnant += 1
@@ -495,15 +480,18 @@ class Shop:
             print("  龙宫矿已归零", flush=True)
             return True
 
-        # 区分「全部满级」和「额度受限」：前者是真的没东西可买，
-        # 后者只是今天买不了、明天还能买。
-        # 全部满级时剩余资源花不掉是游戏设计使然，不该判定为失败并停止循环——
-        # 实测采掘三项全 LvMAX 后，每次探索结束都会剩几十上百龙宫矿，
-        # 原来的实现每次都返回 False、退出码 3，循环根本跑不下去。
-        if all(m.filled for m in state.modules.values() if m.items):
+        # 四个位置本轮一次都没买出去 = 资源花不掉了。
+        # 原因可能是满级，也可能是今日额度耗尽，但结论一样：
+        # 这一轮就是花不完，继续等或重试都不会变。
+        # 必须返回 True 让循环继续——实测采掘三项全 LvMAX 后每次探索都剩
+        # 几十上百龙宫矿，旧实现返回 False 触发退出码 3，循环根本跑不下去。
+        # 区分「满级」和「限额」要全页 OCR 采集，而用户要求不遍历，
+        # 这个区分不值得那点开销。
+        exhausted = all(self.filled.get(k, False) for k in ("daily", "dig", "relic", "equip"))
+        if exhausted:
             print(
-                f"  所有模块均已满级，龙宫矿剩余 {final if final is not None else '未知'} "
-                "无法消耗（正常情况，继续探索）",
+                f"  四个模块都买不动了，龙宫矿剩余 {final if final is not None else '未知'}"
+                "（满级或今日额度已尽，继续探索）",
                 flush=True,
             )
             return True
