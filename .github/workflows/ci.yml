@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -51,10 +50,6 @@ jobs:
 
       - name: 坐标换算与购买判据
         run: uv run python -m unittest tests.test_geometry -v
-
-      - name: 页面识别回归
-        run: uv run python -m unittest tests.test_classify -v
-        run: uv sync --all-extras
 
       - name: 页面识别回归
         run: uv run python -m unittest tests.test_classify -v
