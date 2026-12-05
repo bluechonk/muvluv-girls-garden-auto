@@ -1,0 +1,14 @@
+[project]
+name = "muvluv-girls-garden-auto"
+version = "0.1.0"
+description = "Muv-Luv 少女庭园 外置 RPA 自动化辅助"
+requires-python = ">=3.10"
+dependencies = [
+    "rapidocr-onnxruntime>=1.4.4",
+]
+
+[project.scripts]
+mlgg-window = "game_window:main"
+
+[tool.uv]
+package = false
