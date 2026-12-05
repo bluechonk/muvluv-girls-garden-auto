@@ -84,3 +84,64 @@
 白像素占比必须 < 0.12。实测真 X 外圈 < 0.05，齿轮外圈 > 0.3。
 
 **验证**：两个真 X（限时商店弹窗、设置菜单）仍命中；齿轮页与 7 张正常页面全部 None。
+
+## B8 主界面 tab 页被当成弹窗
+
+**现象**：循环停在商店页，反复点右上角图标，点开一个又关一个，13 轮以上。
+
+**根因**：商店页 `center_white≈0.66` 命中弹窗判据，但它其实是正常页面
+（底部「商店」tab 高亮）。`dismiss_all` 找不到 X 时点兜底坐标
+(0.963, 0.055)——那正是设置齿轮，于是「打开设置菜单 → 关菜单 → 再点齿轮」循环。
+
+**修复**：有底部导航栏（`nav_bar > 0.35`）且标题命中导航页关键词时归为 HOME；
+去掉兜底坐标，找不到 X 就停手交回主循环。
+
+## B9 游戏卡在 LOADING，程序空转且卡死检测永不触发
+
+**现象**：长跑日志末尾连续二十多次 `-> 探索准备`，页面始终不变。
+截图确认游戏停在迷宫探索页的 LOADING 转圈动画上。
+
+**根因有两层**：
+
+1. 游戏侧：卡在 LOADING 时任何点击都没有响应，程序层面无解，只能重启进程。
+2. 程序侧：`same_count`（页面连续不变次数）在 `acted` 分支被清零。
+   迷宫探索页每次都返回 `acted`，于是 `same_count` 永远归零，
+   卡死检测 `same_count > stall_limit` 永远不成立。
+
+**修复**：
+
+- `same_count` 语义改为「页面没变的连续次数」，不再被 `acted` 重置。
+  「点了但页面没变」恰恰是卡住的表现，重置它等于把症状当治疗。
+- 卡死恢复分级：第一次点首页 tab（多数卡住是浮层遮挡或导航错位），
+  之后重启游戏进程，超过 `MAX_GAME_RESTARTS` 次停止并交人工。
+- 恢复决策抽成纯函数 `next_recovery_action()` 并补 5 条单测——
+  这段逻辑实机无法按需复现，只能靠单测锁住。
+
+## B10 卡死脱困从未生效过（评审发现）
+
+**现象**：`ruff check --select F821` 报 `loop.py` 引用未定义的 `TAB_HOME`。
+
+**根因**：`TAB_HOME` 定义在 `boot.py`，`loop.py` 里没导入。而这段代码被
+`try / except Exception: pass` 包着，`NameError` 被静默吞掉——
+卡死脱困从来没执行成功过，也没有任何日志提示。
+
+**修复**：改为 `mlgg.bot.boot.TAB_HOME`，并把异常写进日志。
+同类静默吞异常一并处理：`emit()` 的回调异常改写 stderr（不能用 `log()`，
+`log` 本身走 `emit`，回调再失败会递归）。
+
+## B11 评审清理
+
+`ruff check --select F,E9,BLE,S110` 查出并修掉：
+
+- `shop_state.py`：`sp = Shop(session)` 赋值后从未使用（死代码）
+- `loop.py`：`dataclasses.field` 未使用
+- `shop.py`：`detect.Frame` 未使用
+- `capture.py`：`sys` 未使用
+- `gui/app.py`：`QSize`、`QColor` 未使用
+- `states.py`：`read_title` 的降级 except 缺理由注释
+
+CI 加 `ruff check --select F,E9,BLE,S110` 门禁；test job 从逐个点名文件改为
+`unittest discover`，避免新增测试文件被漏跑。
+
+刻意保留的降级路径（OCR 不可用退回颜色判断、窗口枚举失败显示「未检测」）
+加 `noqa` 标记并注明理由，ruff 读不懂中文注释，靠标记豁免。
