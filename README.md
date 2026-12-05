@@ -10,6 +10,7 @@
 完整技术路线、实测环境、坐标体系与判据表见 [docs/README.md](docs/README.md)。
 代码分层与目录职责见 [docs/architecture.md](docs/architecture.md)。
 各页面的识别标签与特征值见 [docs/page-fingerprints.md](docs/page-fingerprints.md)。
+龙宫矿的按位购买与打标跳过策略见 [docs/purchase-strategy.md](docs/purchase-strategy.md)。
 
 ## 特点
 
