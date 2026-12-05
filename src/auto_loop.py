@@ -52,6 +52,17 @@ CONFIRM_CANCEL = (0.408, 0.765)
 # 所以一检测到战斗就要点，不能等。
 BATTLE_SKIP = (0.934, 0.0915)
 
+# 迷宫途中分支页面的「离开」按钮。
+# 来源：MuvLuvAssist 的 SUPPORT_LEAVE_PT=(1760, 930)，按 1920x1013 规范分辨率
+# 换算成归一化 (0.9167, 0.9181)。实测本项目客户区 1303x733 是同一 16:9 比例，
+# 归一化坐标可直接用。
+LEAVE_BTN = (0.9167, 0.9181)
+
+# 随机事件页的两个选项框中心。来源同上，EVENT_CHOICE_BOXES 换算：
+#   (911,595)-(1821,677) -> (0.7115, 0.6278)
+#   (911,726)-(1821,808) -> (0.7115, 0.7572)
+EVENT_CHOICES = ((0.7115, 0.6278), (0.7115, 0.7572))
+
 # 等待页面切换的超时与轮询间隔
 POLL_INTERVAL = 0.4
 ACTION_TIMEOUT = 6.0
@@ -288,6 +299,9 @@ def describe(page: states.Page) -> str:
         states.Page.MAZE_HOME: "迷宫探索",
         states.Page.STAGE_PREP: "关卡准备",
         states.Page.SHOP: "调装（探索结算）",
+        states.Page.SUPPORT: "召唤外援",
+        states.Page.EVENT: "随机事件",
+        states.Page.MID_SHOP: "中途商店",
         states.Page.POPUP: "弹窗",
         states.Page.LOADING: "加载中/被遮挡",
         states.Page.UNKNOWN: "未知页面",
@@ -581,6 +595,35 @@ def _handle_page(
             print("  -> 选第一张遗物")
         sess.click_norm(*RELIC_FIRST_CARD)
         sess.wait_page_change(page)
+        return "acted"
+
+    # 召唤外援：用户要求不招募，点右下「离开」直接跳过。
+    # 参考 MuvLuvAssist 的做法，外援三态（选属性 / 候选列表 / 确认）
+    # 共用同一个离开坐标，不需要区分当前在哪一态。
+    if page == states.Page.SUPPORT:
+        if not quiet:
+            print("  -> 召唤外援页，点「离开」跳过")
+        sess.click_norm(*LEAVE_BTN)
+        time.sleep(1.5)
+        return "acted"
+
+    # 迷宫中途商店：用户要求不消费，点「离开」直接走。
+    # 龙宫矿是本次探索专属资源，但用户明确表示这里不花。
+    if page == states.Page.MID_SHOP:
+        if not quiet:
+            print("  -> 中途商店页，点「离开」不消费")
+        sess.click_norm(*LEAVE_BTN)
+        time.sleep(1.5)
+        return "acted"
+
+    # 随机事件：必须选一个才能推进，选第一个。
+    # 参考实现按优先级选（回血/增益优先），这里保持「总是第一个」的简单策略，
+    # 与遗物选择一致，避免引入无法验证的偏好逻辑。
+    if page == states.Page.EVENT:
+        if not quiet:
+            print("  -> 随机事件，选第一个选项")
+        sess.click_norm(*EVENT_CHOICES[0])
+        time.sleep(1.5)
         return "acted"
     if page == states.Page.ROUTE:
         if not quiet:

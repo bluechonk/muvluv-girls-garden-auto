@@ -65,6 +65,12 @@ HOME_PAGES = {
     states.Page.RELIC,
     states.Page.ROUTE,
     states.Page.VICTORY,
+    # 迷宫途中分支页同样说明已在游戏内，交回 auto_loop 处理。
+    # 不放进来的话启动阶段遇到外援/事件页会落到「未知就点中央」，
+    # 在迷宫深处点中央可能误触其他入口。
+    states.Page.SUPPORT,
+    states.Page.EVENT,
+    states.Page.MID_SHOP,
 }
 
 # 启动途中可能遇到的、需要按固定按钮推进的页面。
