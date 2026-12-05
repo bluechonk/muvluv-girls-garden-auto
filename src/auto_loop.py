@@ -17,7 +17,10 @@
 from __future__ import annotations
 
 import argparse
+import threading
 import time
+from dataclasses import dataclass, field
+from typing import Callable
 
 import boot
 import detect
@@ -52,6 +55,103 @@ BATTLE_SKIP = (0.934, 0.0915)
 # 等待页面切换的超时与轮询间隔
 POLL_INTERVAL = 0.4
 ACTION_TIMEOUT = 6.0
+
+
+@dataclass
+class LoopStats:
+    """一轮循环的可观测状态。
+
+    GUI 要显示实时进度，CLI 只要退出码。用一个可变对象贯穿整个 run()，
+    每轮更新，读取方各自决定怎么呈现，避免为了 GUI 把打印语句改得到处都是。
+    """
+
+    cycles: int = 0
+    errors: int = 0
+    restarts: int = 0
+    page: states.Page | None = None
+    features: states.Features | None = None
+    started: float = 0.0
+    finished: float | None = None
+    message: str = ""
+    running: bool = True
+
+
+# 事件回调签名：kind 取值 log / page / shop / done，payload 为对应内容
+EventFn = Callable[[str, object], None]
+
+
+class LoopController:
+    """外部控制循环的句柄。
+
+    GUI 的停止按钮不能直接杀线程——中途杀会留下没点完的输入序列。
+    这里用事件让循环在轮次边界自行退出，最多等一个轮询周期。
+    """
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def should_stop(self) -> bool:
+        return self._stop.is_set()
+
+
+class _EventStream:
+    """把 print 的行转成事件回调，同时透传给原 stdout。
+
+    _handle_page、shop、boot 里二十多处 print 是给人看的进度信息，
+    逐个改成 emit 既脏又容易漏（以后新加的 print 又会断掉 GUI 日志）。
+    这里在 run 的作用域内接管 stdout，写一行就发一条事件。
+    """
+
+    def __init__(self, sink: Callable[[str], None], passthrough) -> None:
+        self._sink = sink
+        self._passthrough = passthrough
+        self._buf = ""
+
+    def write(self, text: str) -> int:
+        self._buf += text
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if line.strip():
+                self._sink(line)
+        if self._passthrough is not None:
+            self._passthrough.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        if self._buf.strip():
+            self._sink(self._buf)
+            self._buf = ""
+        if self._passthrough is not None:
+            self._passthrough.flush()
+
+    def isatty(self) -> bool:
+        return False
+
+
+class _null_ctx:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+
+def _event_stream(emit: EventFn):
+    """返回一个把 stdout 转成事件的上下文管理器。
+
+    行仍然透传给原 stdout：GUI 模式下 stdout 一般没人看，但调试时
+    从终端启动能看到完整输出，不至于为了图形界面丢掉日志。
+    """
+    import contextlib
+    import sys
+
+    passthrough = sys.stdout
+    return contextlib.redirect_stdout(
+        _EventStream(lambda line: emit("log", line), passthrough)
+    )
 
 
 class Session:
@@ -200,20 +300,74 @@ def run(
     quiet: bool,
     max_hours: float = 0.0,
     restart_on_crash: bool = True,
+    stats: LoopStats | None = None,
+    on_event: EventFn | None = None,
+    controller: LoopController | None = None,
 ) -> int:
     """自动探索主循环。
 
     max_hours > 0 时按时间跑（到点才退出），max_cycles 仍作为安全上限。
     单轮内的任何异常都被捕获并记录，不会终止整个循环——
     长跑一小时，偶发的截图失败、OCR 抖动、窗口重建都不该让进程退出。
+
+    stats / on_event / controller 供 GUI 使用，CLI 不传即保持原有行为：
+    统计对象就地更新，事件回调每轮触发一次，controller 让外部在轮次边界叫停。
+
+    stdout 在这里统一接管：_handle_page、shop、boot 里二十多处 print 是
+    给人看的进度信息，逐个改成事件既脏又容易漏。传了 on_event 就整段转成
+    事件并透传原 stdout；CLI 不传则完全不变。
     """
+    st = stats if stats is not None else LoopStats()
+    st.started = time.time()
+    st.running = True
+
+    def emit(kind: str, payload: object) -> None:
+        if on_event is not None:
+            try:
+                on_event(kind, payload)
+            except Exception:  # noqa: BLE001 - 回调出错不能影响主循环
+                pass
+
+    def log(msg: str) -> None:
+        st.message = msg
+        emit("log", msg)
+        if not quiet:
+            print(msg, flush=True)
+
+    ctx = _event_stream(emit) if on_event is not None else _null_ctx()
+    with ctx:
+        return _run_impl(
+            max_cycles=max_cycles,
+            stall_limit=stall_limit,
+            quiet=quiet,
+            max_hours=max_hours,
+            restart_on_crash=restart_on_crash,
+            st=st,
+            emit=emit,
+            log=log,
+            controller=controller,
+        )
+
+
+def _run_impl(
+    *,
+    max_cycles: int,
+    stall_limit: int,
+    quiet: bool,
+    max_hours: float,
+    restart_on_crash: bool,
+    st: LoopStats,
+    emit: EventFn,
+    log: Callable[[str], None],
+    controller: LoopController | None,
+) -> int:
     sess = Session()
     last_page: states.Page | None = None
     same_count = 0
     cycles = 0
     errors = 0
     restarts = 0
-    started = time.time()
+    started = st.started
     deadline = started + max_hours * 3600 if max_hours > 0 else None
 
     # 进游戏后可能挂着公告、签到、活动提示等各种弹窗，先把它们全关掉，
@@ -233,31 +387,38 @@ def run(
             print(f"计划运行 {max_hours} 小时，轮次上限 {max_cycles}")
 
     while cycles < max_cycles:
+        if controller is not None and controller.should_stop():
+            log("收到停止指令，正常退出")
+            break
         if deadline is not None and time.time() >= deadline:
-            print(f"达到运行时长 {max_hours} 小时，正常退出", flush=True)
+            log(f"达到运行时长 {max_hours} 小时，正常退出")
             break
 
         try:
             page, feat = sess.snapshot()
         except Exception as exc:  # noqa: BLE001
             errors += 1
-            print(f"  截图/识别失败（第 {errors} 次）：{exc}", flush=True)
+            st.errors = errors
+            log(f"  截图/识别失败（第 {errors} 次）：{exc}")
             time.sleep(1.5)
             # 连续失败说明窗口没了，尝试恢复
             if errors % 5 == 0:
                 if not sess.ensure_alive():
                     if restart_on_crash:
                         restarts += 1
-                        print(f"  游戏进程丢失，第 {restarts} 次尝试重启", flush=True)
+                        st.restarts = restarts
+                        log(f"  游戏进程丢失，第 {restarts} 次尝试重启")
                         try:
                             sess.hwnd, sess.rect, sess.offset = boot.boot_until_home()
                             last_page = None
                             same_count = 0
                         except Exception as boot_exc:  # noqa: BLE001
-                            print(f"  重启失败：{boot_exc}", flush=True)
+                            log(f"  重启失败：{boot_exc}")
                             time.sleep(10)
                     else:
-                        print("  游戏进程丢失，已停止", flush=True)
+                        log("  游戏进程丢失，已停止")
+                        st.running = False
+                        st.finished = time.time()
                         return 4
             continue
 
@@ -266,16 +427,26 @@ def run(
             if not sess.ensure_alive():
                 if restart_on_crash:
                     restarts += 1
-                    print(f"  窗口失效，第 {restarts} 次尝试恢复", flush=True)
+                    st.restarts = restarts
+                    log(f"  窗口失效，第 {restarts} 次尝试恢复")
                     sess.hwnd, sess.rect, sess.offset = boot.boot_until_home()
                     last_page = None
                     same_count = 0
                     continue
-                print("  窗口失效且不允许重启，退出", flush=True)
+                log("  窗口失效且不允许重启，退出")
+                st.running = False
+                st.finished = time.time()
                 return 4
         except Exception as exc:  # noqa: BLE001
             errors += 1
-            print(f"  窗口检查异常（忽略）：{exc}", flush=True)
+            st.errors = errors
+            log(f"  窗口检查异常（忽略）：{exc}")
+
+        # 状态与画面一起推给外部，GUI 靠这两个字段刷新预览和页面徽标
+        st.page = page
+        st.features = feat
+        st.cycles = cycles
+        emit("page", (page, feat))
 
         if page != last_page:
             if not quiet:
@@ -290,14 +461,17 @@ def run(
             same_count += 1
 
         try:
-            action_result = _handle_page(sess, page, quiet)
+            action_result = _handle_page(sess, page, quiet, on_event=emit)
         except Exception as exc:  # noqa: BLE001
             errors += 1
-            print(f"  页面动作异常（第 {errors} 次，页面 {page.value}）：{exc}", flush=True)
+            st.errors = errors
+            log(f"  页面动作异常（第 {errors} 次，页面 {page.value}）：{exc}")
             time.sleep(1.5)
             continue
 
         if action_result == "stop":
+            st.running = False
+            st.finished = time.time()
             return 3
         if action_result == "reset":
             last_page = None
@@ -305,11 +479,12 @@ def run(
             continue
         if action_result == "acted":
             cycles += 1
+            st.cycles = cycles
             same_count = 0
 
         # 非战斗页面长时间不变，视为卡死：尝试点一次首页脱困而不是直接退出
         if same_count > stall_limit:
-            print(f"卡死：停留在 {describe(page)} 超过 {stall_limit} 次轮询，尝试脱困", flush=True)
+            log(f"卡死：停留在 {describe(page)} 超过 {stall_limit} 次轮询，尝试脱困")
             try:
                 sess.click_norm(*TAB_HOME)
                 time.sleep(2.0)
@@ -318,17 +493,26 @@ def run(
             same_count = 0
             last_page = None
             cycles += 1
+            st.cycles = cycles
 
     elapsed = time.time() - started
-    print(
+    st.running = False
+    st.finished = time.time()
+    summary = (
         f"循环结束：{cycles} 轮，耗时 {elapsed / 60:.1f} 分钟，"
-        f"异常 {errors} 次，重启 {restarts} 次",
-        flush=True,
+        f"异常 {errors} 次，重启 {restarts} 次"
     )
+    log(summary)
+    emit("done", {"cycles": cycles, "errors": errors, "restarts": restarts, "elapsed": elapsed})
     return 0
 
 
-def _handle_page(sess: Session, page: states.Page, quiet: bool) -> str:
+def _handle_page(
+    sess: Session,
+    page: states.Page,
+    quiet: bool,
+    on_event: EventFn | None = None,
+) -> str:
     """处理单个页面，返回动作结果标记。
 
     "acted"  已执行一个推进动作
@@ -336,6 +520,13 @@ def _handle_page(sess: Session, page: states.Page, quiet: bool) -> str:
     "stop"   需要人工介入，调用方应停止
     "wait"   只是等待，不算一次动作
     """
+    def emit(kind: str, payload: object) -> None:
+        if on_event is not None:
+            try:
+                on_event(kind, payload)
+            except Exception:  # noqa: BLE001
+                pass
+
     # 战斗：SKIP 可点就点，不可点就等战斗自己打完进 VICTORY 页
     if page == states.Page.BATTLE:
         frame = sess.grab()
@@ -410,6 +601,8 @@ def _handle_page(sess: Session, page: states.Page, quiet: bool) -> str:
             print("  -> 调装结算，开始花光龙宫矿")
         sp = shop.Shop(sess)
         drained = sp.drain()
+        # drain 期间每次购买都会更新 sp.ore，GUI 靠它实时显示资源下降
+        emit("shop", sp)
         if drained:
             print("  龙宫矿已归零，点完成退出探索", flush=True)
             sess.click_norm(*shop.FINISH_BTN)

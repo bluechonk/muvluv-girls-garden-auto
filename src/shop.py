@@ -261,6 +261,21 @@ def skip_clickable(frame: detect.Frame) -> bool:
 class Shop:
     def __init__(self, session):
         self.s = session
+        # GUI 要实时显示「龙宫矿还剩多少、买了多少次、当前在哪个模块」。
+        # 这些都是显示用的派生状态，不参与购买决策。
+        self.ore: int | None = None
+        self.bought = 0
+        self.stage = ""
+        self.filled: dict[str, bool] = {}
+
+    def progress(self) -> dict:
+        """当前进度快照，供 GUI 轮询。"""
+        return {
+            "ore": self.ore,
+            "bought": self.bought,
+            "stage": self.stage,
+            "filled": dict(self.filled),
+        }
 
     def click(self, nx: float, ny: float, settle: float = 0.5) -> None:
         # 用光标还原版点击，不抢用户鼠标
@@ -302,16 +317,21 @@ class Shop:
         不做降级——降级会违背「始终最大倍率」的约束。
         """
         bought = 0
+        if label:
+            self.stage = label
         for _ in range(max_rounds):
-            if resource_is_zero(self.s.grab()):
+            frame = self.s.grab()
+            self.ore = read_resource(frame)
+            if self.ore == 0:
                 break
-            btns = self.buttons()
+            btns = find_buttons(frame)
             if not btns:
                 break
             b = btns[0]
             nx, ny = b.norm(self.s.rect)
             self.click(nx, ny, settle=0.6)
             bought += 1
+            self.bought += 1
             print(f"    [{label}] 第 {bought} 次 -> norm=({nx}, {ny})", flush=True)
         return bought
 
@@ -324,6 +344,7 @@ class Shop:
         for key in ("daily", "dig", "relic", "equip"):
             if resource_is_zero(self.s.grab()):
                 return total
+            before = self.bought
             if key == "daily":
                 total += self._fill_daily()
             elif key == "dig":
@@ -332,6 +353,8 @@ class Shop:
                 total += self._fill_relic()
             else:
                 total += self._fill_equip()
+            # 本轮一次都没买出去，说明这个模块已经填满了
+            self.filled[key] = self.bought == before
         return total
 
     def _fill_daily(self) -> int:
@@ -446,6 +469,7 @@ class Shop:
         for round_no in range(max_rounds):
             frame = self.s.grab()
             value = read_resource(frame)
+            self.ore = value
             if value == 0:
                 print(f"  龙宫矿已归零（第 {round_no} 轮）", flush=True)
                 return True
@@ -466,6 +490,7 @@ class Shop:
             self.fill_in_order()
 
         final = read_resource(self.s.grab())
+        self.ore = final
         if final == 0:
             print("  龙宫矿已归零", flush=True)
             return True
