@@ -156,6 +156,8 @@ uv sync
 
 ## 页面识别
 
+各页的文字指纹、颜色兜底策略与 OCR 噪声应对，详见 [page-fingerprints.md](page-fingerprints.md)。
+
 颜色特征为主，战斗页用 OCR 兜底。
 
 | 页面 | 右上UI蓝 | 顶带暗蓝 | 顶带白 | 右下粉 | 左tab | 完成钮 | 中央白 |
