@@ -15,9 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 坐标换算、购买判据、语法检查：不碰 Windows API，ubuntu 上跑得快
+  # 语法检查与仓库卫生不需要 Windows：源码在 import 阶段就调 ctypes.WinDLL，
+  # 所以全部单测都放 windows job，这里只做编译。
   static:
-    name: 语法与纯逻辑测试
+    name: 语法检查
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,13 +33,11 @@ jobs:
       - name: 语法编译
         run: uv run python -m compileall -q src tests
 
-      - name: 坐标换算与购买判据测试
-        run: uv run python -m unittest tests.test_geometry -v
-
-  # 页面识别用合成帧，但 states 依赖 detect → screen_capture（ctypes.WinDLL），
-  # Linux 上 import 就崩，必须放 Windows runner
-  classify:
-    name: 页面识别回归
+  # rpa_core / detect / screen_capture 在模块顶层调 ctypes.WinDLL，
+  # Linux 上 import 即崩（AttributeError: module 'ctypes' has no attribute 'WinDLL'），
+  # 全部单测必须放 Windows runner
+  test:
+    name: 单元测试
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +47,13 @@ jobs:
           enable-cache: true
 
       - name: 安装依赖
+        run: uv sync --all-extras
+
+      - name: 坐标换算与购买判据
+        run: uv run python -m unittest tests.test_geometry -v
+
+      - name: 页面识别回归
+        run: uv run python -m unittest tests.test_classify -v
         run: uv sync --all-extras
 
       - name: 页面识别回归
