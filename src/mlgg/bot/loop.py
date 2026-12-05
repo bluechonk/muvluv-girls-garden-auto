@@ -247,6 +247,7 @@ class Session:
         # 用户在用鼠标时暂停自动点击，避免互相打架
         self.yield_to_user = yield_to_user
         self.guard = mlgg.core.input.UserActivityGuard() if yield_to_user else None
+        self.should_stop = None
         self.hwnd = 0
         # 因游戏不在前台而暂停：主循环据此区分「用户切走了」和「真的卡死」
         self.waiting_foreground = False
