@@ -235,7 +235,9 @@ def _switch_and_settle(session, pos: tuple[float, float], wait: float = 1.4) -> 
     """
     import mlgg.core.input
 
-    mlgg.core.input.click_norm_preserving_cursor(session.rect, pos[0], pos[1])
+    mlgg.core.input.click_norm_preserving_cursor(
+        session.rect, pos[0], pos[1], hwnd=session.hwnd
+    )
     prev = None
     stable = 0
     deadline = time.time() + 5.0

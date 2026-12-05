@@ -278,8 +278,8 @@ class Shop:
         }
 
     def click(self, nx: float, ny: float, settle: float = 0.5) -> None:
-        # 用光标还原版点击，不抢用户鼠标
-        self.s.click_norm_preserve(nx, ny)
+        # 走 Session.click_norm：它同时负责光标还原与焦点归还
+        self.s.click_norm(nx, ny)
         time.sleep(settle)
 
     def switch_tab(self, pos: tuple[float, float], settle: float = 0.6) -> None:

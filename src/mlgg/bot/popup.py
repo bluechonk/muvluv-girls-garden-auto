@@ -84,7 +84,9 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
         if verbose:
             print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})", flush=True)
 
-        mlgg.core.input.click_norm_preserving_cursor(session.rect, btn[0], btn[1])
+        mlgg.core.input.click_norm_preserving_cursor(
+            session.rect, btn[0], btn[1], hwnd=session.hwnd
+        )
         time.sleep(1.2)
         closed += 1
 

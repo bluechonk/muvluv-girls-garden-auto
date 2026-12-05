@@ -156,8 +156,18 @@ def grab(hwnd: int, rect: mlgg.core.input.ClientRect, offset: tuple[int, int]) -
     return Frame.grab_window(rect, hwnd, offset)
 
 
-def click(rect: mlgg.core.input.ClientRect, nx: float, ny: float) -> None:
-    mlgg.core.input.click_norm_preserving_cursor(rect, nx, ny)
+def click(
+    rect: mlgg.core.input.ClientRect,
+    nx: float,
+    ny: float,
+    hwnd: int = 0,
+) -> None:
+    """点击。传 hwnd 则借前台点完归还。
+
+    启动阶段要连点十几下推进标题页与免责声明，不归还的话游戏会一直
+    占着前台，用户没法同时做别的事。
+    """
+    mlgg.core.input.click_norm_preserving_cursor(rect, nx, ny, hwnd=hwnd)
 
 
 def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlgg.core.input.ClientRect, tuple[int, int]]:
@@ -214,7 +224,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 continue
             if verbose:
                 print("    加载态持续不动，按静态页处理，点击推进")
-            click(rect, *CENTER)
+            click(rect, *CENTER, hwnd=hwnd)
             time.sleep(1.8)
             continue
 
@@ -224,7 +234,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             if has_relogin_button(frame):
                 if verbose:
                     print("    检测到重新登录弹窗，点返回标题界面")
-                click(rect, *RELOGIN_BTN)
+                click(rect, *RELOGIN_BTN, hwnd=hwnd)
                 time.sleep(2.5)
             else:
                 # 公告/签到/活动提示等弹窗形态各异，X 位置不固定，用视觉检测
@@ -236,16 +246,16 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                     if _has_bottom_nav(frame):
                         if verbose:
                             print("    弹窗找不到 X 且已在游戏内，点首页回避齿轮")
-                        click(rect, *TAB_HOME)
+                        click(rect, *TAB_HOME, hwnd=hwnd)
                     else:
                         if verbose:
                             print("    弹窗找不到 X，点右上角兜底")
                         btn = POPUP_CLOSE
-                        click(rect, *btn)
+                        click(rect, *btn, hwnd=hwnd)
                 else:
                     if verbose:
                         print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
-                    click(rect, *btn)
+                    click(rect, *btn, hwnd=hwnd)
                 time.sleep(1.2)
             continue
 
@@ -256,12 +266,12 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 # 战斗页：点 SKIP 直接跳结算，省下十几秒
                 if verbose:
                     print("    战斗中，点 SKIP")
-                click(rect, *BATTLE_SKIP)
+                click(rect, *BATTLE_SKIP, hwnd=hwnd)
                 time.sleep(1.2)
                 continue
             if verbose:
                 print(f"    {page.value} 页，点击推进按钮")
-            click(rect, *target)
+            click(rect, *target, hwnd=hwnd)
             time.sleep(1.8)
             continue
 
@@ -272,18 +282,18 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             if _has_bottom_nav(frame):
                 if verbose:
                     print("    已在游戏内，点底部「首页」回主页")
-                click(rect, *TAB_HOME)
+                click(rect, *TAB_HOME, hwnd=hwnd)
                 time.sleep(1.8)
                 same_count = 0
                 continue
             if verbose:
                 print("    加载态持续不动，按静态页处理，点击推进")
-            click(rect, *CENTER)
+            click(rect, *CENTER, hwnd=hwnd)
             time.sleep(1.8)
             same_count = 0
             continue
 
-        click(rect, *CENTER)
+        click(rect, *CENTER, hwnd=hwnd)
         time.sleep(1.8)
 
         # 连续多次点不动，可能还有别的弹窗挡住，补一次关闭
@@ -297,7 +307,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 btn = POPUP_CLOSE
             elif verbose:
                 print(f"    中央点击无效，关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
-            click(rect, *btn)
+            click(rect, *btn, hwnd=hwnd)
             time.sleep(1.2)
             same_count = 0
 

@@ -263,8 +263,24 @@ def click_norm_preserving_cursor(
     ny: float,
     button: str = "left",
     restore_delay: float = 0.0,
+    hwnd: int = 0,
 ) -> tuple[int, int]:
-    """按归一化坐标点击并还原光标，返回实际点击的屏幕坐标。"""
+    """按归一化坐标点击并还原光标，返回实际点击的屏幕坐标。
+
+    传了 hwnd 就借前台点一下再归还。必须借：Unity New Input System 走
+    Raw Input，只认前台窗口，后台收到的 SendInput 会被丢弃。
+    而且比这更糟——点击非前台窗口本身就会让 Windows 激活它，
+    所以不显式归还的话，每次点击都把游戏留在前台，用户就感觉「一直在抢鼠标」。
+    实测不归还时游戏连续占住前台 43 秒。
+
+    游戏本来就在前台时 borrow_foreground 什么都不做，零开销。
+    """
     sx, sy = rect.to_screen(nx, ny)
-    click_preserving_cursor(sx, sy, button, restore_delay=restore_delay)
+    if hwnd:
+        from mlgg.core.window import borrow_foreground
+
+        with borrow_foreground(hwnd):
+            click_preserving_cursor(sx, sy, button, restore_delay=restore_delay)
+    else:
+        click_preserving_cursor(sx, sy, button, restore_delay=restore_delay)
     return sx, sy

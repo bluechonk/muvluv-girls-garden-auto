@@ -315,8 +315,11 @@ class Session:
         if self.guard is not None and not self.guard.wait_until_idle(timeout=8.0):
             print("  用户持续操作鼠标，跳过本次点击", flush=True)
             return
-        # 统一走光标还原版：点完立刻把光标放回原位，不打断用户操作鼠标
-        mlgg.core.input.click_norm_preserving_cursor(self.rect, nx, ny)
+        # 光标还原 + 焦点归还：两者缺一都会「抢鼠标」。
+        # hwnd 交给点击函数处理，它借前台点完就还。
+        mlgg.core.input.click_norm_preserving_cursor(
+            self.rect, nx, ny, hwnd=self.hwnd
+        )
 
     def click_and_wait(
         self,
@@ -339,11 +342,11 @@ class Session:
             return changed
         if not self.activate:
             return None
-        with mlgg.core.window.borrow_foreground(self.hwnd) as borrowed:
-            if borrowed:
-                print("  游戏在后台，借前台补一次点击（焦点随即归还）", flush=True)
-                time.sleep(0.3)
-                self.click_norm(*pos)
+        # 第一次没反应通常是窗口刚被别的东西抢走，再补一次。
+        # 借与还由 click_norm 负责，这里不再碰焦点。
+        print("  点击未生效，重试一次", flush=True)
+        time.sleep(0.3)
+        self.click_norm(*pos)
         return self.wait_page_change(page, timeout)
 
     def click_norm_plain(self, nx: float, ny: float) -> None:
@@ -351,7 +354,9 @@ class Session:
         mlgg.core.input.click_norm(self.rect, nx, ny)
 
     def click_norm_preserve(self, nx: float, ny: float) -> None:
-        mlgg.core.input.click_norm_preserving_cursor(self.rect, nx, ny)
+        mlgg.core.input.click_norm_preserving_cursor(
+            self.rect, nx, ny, hwnd=self.hwnd
+        )
 
     def wait_page_change(self, current: mlgg.vision.states.Page, timeout: float = ACTION_TIMEOUT) -> mlgg.vision.states.Page | None:
         """轮询直到页面不再等于 current，超时返回 None。"""
