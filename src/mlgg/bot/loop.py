@@ -274,8 +274,15 @@ class Session:
         pids = mlgg.core.window.find_pids(mlgg.core.window.DEFAULT_EXE)
         if not pids:
             raise SystemExit("未找到游戏进程")
-        geo = mlgg.core.window.pick_game_window(mlgg.core.window.enum_windows(pids))
+        windows = mlgg.core.window.enum_windows(pids)
+        geo = mlgg.core.window.pick_game_window(windows)
         if geo is None:
+            # 进程在但没有可用窗口，最常见的原因是窗口被最小化：
+            # 最小化后客户区尺寸为 0，会被 pick_game_window 过滤掉。
+            # 不在这里说清楚，调用方只会拿到一个 None 然后崩在属性访问上。
+            minimized = any(w.minimized for w in windows if w.visible)
+            if minimized:
+                raise SystemExit("游戏窗口已最小化，请还原后再运行")
             raise SystemExit("未找到游戏窗口")
         self.hwnd = geo.hwnd
         self.rect = mlgg.core.input.ClientRect(

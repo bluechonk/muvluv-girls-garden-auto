@@ -85,5 +85,32 @@ class SessionFieldsTest(unittest.TestCase):
         self.assertFalse(make_session().waiting_foreground)
 
 
+class MinimizedWindowTest(unittest.TestCase):
+    """窗口最小化时的报错必须说清原因。
+
+    最小化后客户区尺寸为 0，pick_game_window 会把它过滤掉，
+    调用方只拿到 None。若直接崩在属性访问上，用户完全看不出是
+    「窗口最小化了」还是「游戏没开」。
+    """
+
+    def _refresh_with(self, windows):
+        sess = Session.__new__(Session)
+        with mock.patch("mlgg.core.window.find_pids", return_value=[1]), \
+             mock.patch("mlgg.core.window.enum_windows", return_value=windows), \
+             mock.patch("mlgg.core.window.pick_game_window", return_value=None):
+            sess.refresh_window()
+
+    def test_minimized_window_reports_reason(self):
+        win = SimpleNamespace(visible=True, minimized=True)
+        with self.assertRaises(SystemExit) as ctx:
+            self._refresh_with([win])
+        self.assertIn("最小化", str(ctx.exception))
+
+    def test_no_window_at_all(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._refresh_with([])
+        self.assertNotIn("最小化", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

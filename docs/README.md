@@ -114,6 +114,7 @@ uv run mlgg click 0.895 0.848 --activate
 | [page-fingerprints.md](page-fingerprints.md) | 各页识别特征与 OCR 噪声 |
 | [purchase-strategy.md](purchase-strategy.md) | 按位打标、TTL、三种结局 |
 | [floor-selection.md](floor-selection.md) | 指定层与区间循环 |
+| [reference-survey.md](reference-survey.md) | 开源实现对照：抢鼠标、分类、按键 |
 | [maze-issues.md](maze-issues.md) | 实机问题记录 B1~B32 |
 | [long-run-log.md](long-run-log.md) | 长跑验证记录 |
 
