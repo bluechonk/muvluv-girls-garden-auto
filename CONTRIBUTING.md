@@ -1,6 +1,6 @@
 # 贡献指南
 
-本项目是《Muv-Luv 少女庭园》的外置 RPA 工具，只通过窗口截图与鼠标注入驱动游戏，
+本项目是《Muv-Luv 少女庭园》的视觉自动化 Bot，只通过窗口截图与鼠标注入驱动游戏，
 不修改、不注入游戏本体。
 
 ## 分支与合并
@@ -46,7 +46,7 @@
 ## 测试
 
 ```bash
-uv run --no-project python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 ```
 
 CI 会跑同一套。两份测试文件的分工：

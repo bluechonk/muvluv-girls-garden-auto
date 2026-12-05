@@ -1,4 +1,4 @@
-"""PyQt6 桌面应用：外置 RPA 的控制台。
+"""PyQt6 桌面应用：视觉自动化 Bot 的控制台。
 
 为什么不把 auto_loop 的逻辑搬进 GUI：循环里的每一步都依赖真实窗口与鼠标，
 在 GUI 线程跑会冻结界面。这里只做「观察 + 控制」——循环在 QThread 里跑，
@@ -12,13 +12,9 @@ from __future__ import annotations
 
 import sys
 import time
-from pathlib import Path
 
-# 让 gui 包能 import 到同级的 auto_loop / states 等模块
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from PyQt6.QtCore import QObject, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QImage, QPixmap
+from PyQt6.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -37,32 +33,36 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-import auto_loop
-import detect
-import game_window
-import states
-import steam
-from gui import theme
+import mlgg.bot.loop
+import mlgg.vision.detect
+import mlgg.core.window
+import mlgg.vision.states
+from mlgg.vision.states import Page
+import mlgg.core.steam
+from mlgg.gui import theme
 
 
 PAGE_LABEL = {
-    states.Page.BATTLE: "战斗",
-    states.Page.RELIC: "遗物选择",
-    states.Page.ROUTE: "路线选择",
-    states.Page.VICTORY: "结算",
-    states.Page.HOME: "游戏首页",
-    states.Page.STAGE_MENU: "关卡菜单",
-    states.Page.MAZE_HOME: "迷宫探索",
-    states.Page.STAGE_PREP: "关卡准备",
-    states.Page.SHOP: "调装",
-    states.Page.POPUP: "弹窗",
-    states.Page.LOADING: "加载中",
-    states.Page.UNKNOWN: "未知页面",
+    Page.BATTLE: "战斗",
+    Page.RELIC: "遗物选择",
+    Page.ROUTE: "路线选择",
+    Page.VICTORY: "结算",
+    Page.HOME: "游戏首页",
+    Page.STAGE_MENU: "关卡菜单",
+    Page.MAZE_HOME: "迷宫探索",
+    Page.STAGE_PREP: "关卡准备",
+    Page.SHOP: "调装",
+    Page.SUPPORT: "召唤外援",
+    Page.EVENT: "随机事件",
+    Page.MID_SHOP: "中途商店",
+    Page.POPUP: "弹窗",
+    Page.LOADING: "加载中",
+    Page.UNKNOWN: "未知页面",
 }
 
 
 class LoopWorker(QObject):
-    """在子线程里跑 auto_loop.run，把事件转成信号发回主线程。
+    """在子线程里跑 mlgg.bot.loop.run，把事件转成信号发回主线程。
 
     信号是跨线程安全的：Qt 会把 emit 排队到接收方所在线程的事件循环，
     所以界面控件只会在主线程被碰。
@@ -75,8 +75,8 @@ class LoopWorker(QObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self.controller = auto_loop.LoopController()
-        self.stats = auto_loop.LoopStats()
+        self.controller = mlgg.bot.loop.LoopController()
+        self.stats = mlgg.bot.loop.LoopStats()
         self._params: dict = {}
 
     def configure(self, **params) -> None:
@@ -93,7 +93,7 @@ class LoopWorker(QObject):
                 self.shop_progress.emit(payload)
 
         try:
-            code = auto_loop.run(
+            code = mlgg.bot.loop.run(
                 stats=self.stats,
                 on_event=on_event,
                 controller=self.controller,
@@ -110,6 +110,31 @@ class LoopWorker(QObject):
                 "restarts": self.stats.restarts,
             },
         )
+
+
+class StateWorker(QObject):
+    """在子线程里采集调装页各项状态。
+
+    采集要遍历四个模块加各子 tab，每次切 tab 都得等渲染再 OCR，
+    实测 1~2 分钟。放主线程会冻结界面，所以单独起线程。
+
+    只在循环停止时允许跑：两边都在点同一个窗口，同时点会互相干扰。
+    """
+
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def run(self) -> None:
+        try:
+            import mlgg.bot.shop_state as shop_state
+            from mlgg.bot.loop import Session
+
+            sess = Session(autostart=False)
+            state = shop_state.collect(sess)
+            shop_state.save_cache(state)
+            self.done.emit(state)
+        except Exception as exc:  # noqa: BLE001 - 线程内异常必须回传，否则静默死掉
+            self.failed.emit(str(exc))
 
 
 class PreviewWidget(QLabel):
@@ -132,7 +157,7 @@ class PreviewWidget(QLabel):
         self._pix: QPixmap | None = None
         self.setText("等待连接游戏窗口")
 
-    def show_frame(self, frame: detect.Frame) -> None:
+    def show_frame(self, frame: mlgg.vision.detect.Frame) -> None:
         rgb = getattr(frame, "_rgb", None)
         if rgb is None:
             return
@@ -171,6 +196,8 @@ class MainWindow(QMainWindow):
         self._palette = theme.DARK
         self._thread: QThread | None = None
         self._worker: LoopWorker | None = None
+        self._collect_thread: QThread | None = None
+        self._collect_worker: StateWorker | None = None
         self._preview_hwnd = 0
         self._preview_rect = None
         self._preview_offset = (0, 0)
@@ -232,7 +259,7 @@ class MainWindow(QMainWindow):
         names.setSpacing(0)
         app_name = QLabel("少女庭园 自动化")
         app_name.setObjectName("AppName")
-        app_sub = QLabel("外置 RPA 控制台")
+        app_sub = QLabel("视觉自动化控制台")
         app_sub.setObjectName("AppSub")
         names.addWidget(app_name)
         names.addWidget(app_sub)
@@ -435,8 +462,92 @@ class MainWindow(QMainWindow):
         self.bought_label = self._kv("本次购买", "0 次")
         lay.addWidget(self.bought_label)
 
+        # 调装状态采集。购买路径已经不再做全页遍历（用户要求「不要一直遍历」），
+        # 但「记录每项等级与可购买性」这个功能要留着，改成手动按需触发。
+        lay.addWidget(self._group_title("调装状态"))
+        self.btn_collect = QPushButton("采集各项等级")
+        self.btn_collect.clicked.connect(self._start_collect)
+        lay.addWidget(self.btn_collect)
+        self.cache_label = QLabel("未采集")
+        self.cache_label.setObjectName("KeyText")
+        lay.addWidget(self.cache_label)
+
+        self.items_label = QLabel("")
+        self.items_label.setObjectName("KeyText")
+        self.items_label.setWordWrap(True)
+        lay.addWidget(self.items_label)
+
+        # 已标记买不动的购买位数量。这个数涨到接近总位数时，
+        # 意味着刷迷宫快没收益了，用户需要知道。
+        self.ledger_label = self._kv("已标记买不动", "0 项")
+        lay.addWidget(self.ledger_label)
+        self.btn_reset_ledger = QPushButton("重置购买标签")
+        self.btn_reset_ledger.setObjectName("GhostButton")
+        self.btn_reset_ledger.clicked.connect(self._reset_ledger)
+        lay.addWidget(self.btn_reset_ledger)
+
         lay.addStretch(1)
         return panel
+
+    # ---------- 调装状态采集 ----------
+
+    def _start_collect(self) -> None:
+        if self._thread is not None and self._thread.isRunning():
+            self._append_log("循环运行中，先停止再采集（避免点击互相干扰）", "warn")
+            return
+        if self._collect_thread is not None and self._collect_thread.isRunning():
+            return
+        self.btn_collect.setEnabled(False)
+        self.btn_collect.setText("采集中…")
+        self._append_log("开始采集调装状态（会遍历四个模块，约 1~2 分钟）", "act")
+
+        worker = StateWorker()
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.done.connect(self._on_collect_done)
+        worker.failed.connect(self._on_collect_failed)
+        worker.done.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        self._collect_worker = worker
+        self._collect_thread = thread
+        thread.start()
+
+    def _on_collect_done(self, state: object) -> None:
+        self.btn_collect.setEnabled(True)
+        self.btn_collect.setText("采集各项等级")
+        self._collect_thread = None
+        self._collect_worker = None
+        if state is None:
+            self.cache_label.setText("采集失败")
+            return
+        import mlgg.bot.shop_state as shop_state
+
+        age = int(time.time() - state.ts)
+        self.cache_label.setText(f"已采集（{age}s 前）")
+        lines = []
+        for key in shop_state.MODULE_ORDER:
+            mod = state.modules.get(key)
+            if mod is None:
+                continue
+            lines.append(f"{mod.label}（{'已满' if mod.filled else '未满'}）")
+            for it in mod.items[:4]:
+                lv = (
+                    f"Lv{it.level}/{it.level_max}"
+                    if it.level is not None
+                    else ("LvMAX" if it.at_max else "-")
+                )
+                lines.append(f"  {it.name[:14]:14s} {lv:10s} {'可买' if it.buyable else '不可买'}")
+        self.items_label.setText("\n".join(lines))
+        self._append_log("调装状态采集完成", "ok")
+
+    def _on_collect_failed(self, msg: str) -> None:
+        self.btn_collect.setEnabled(True)
+        self.btn_collect.setText("采集各项等级")
+        self._collect_thread = None
+        self._collect_worker = None
+        self.cache_label.setText("采集失败")
+        self._append_log(f"采集失败：{msg}", "err")
 
     def _build_log(self) -> QWidget:
         box = QWidget()
@@ -518,7 +629,7 @@ class MainWindow(QMainWindow):
             self._start_run()
 
     def _start_run(self) -> None:
-        if not steam.is_running():
+        if not mlgg.core.steam.is_running():
             self._append_log("游戏未启动，请先启动游戏", "warn")
             return
 
@@ -554,6 +665,7 @@ class MainWindow(QMainWindow):
 
         self.btn_run.setEnabled(True)
         self.btn_run.setText("停止循环")
+        self.btn_collect.setEnabled(False)
         self.btn_run.setObjectName("DangerButton")
         self.btn_run.setStyleSheet("")
         self._restyle(self.btn_run)
@@ -575,6 +687,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self, code: int, summary: dict) -> None:
         self.btn_run.setEnabled(True)
         self.btn_run.setText("开始自动循环")
+        self.btn_collect.setEnabled(True)
         self.btn_run.setObjectName("PrimaryButton")
         self._restyle(self.btn_run)
         self._thread = None
@@ -589,12 +702,26 @@ class MainWindow(QMainWindow):
 
     # ---------- 事件处理 ----------
 
-    def _on_page(self, page: states.Page, feat: states.Features) -> None:
+    def _on_page(self, page: mlgg.vision.states.Page, feat: mlgg.vision.states.Features) -> None:
         self.page_chip.setText(PAGE_LABEL.get(page, page.value))
         self._set_meta(self.meta_cycle, "轮次", str(self._worker.stats.cycles if self._worker else 0))
         if self._worker is not None:
             self._set_meta(self.meta_error, "异常", str(self._worker.stats.errors))
             self._set_meta(self.meta_restart, "重启", str(self._worker.stats.restarts))
+
+    def _reset_ledger(self) -> None:
+        """手动清空购买标签。
+
+        标签带 TTL 会自动过期重探，但用户刚升级解锁了新购买项时
+        不想等过期，需要立刻重新尝试。
+        """
+        import mlgg.bot.ledger as ledger_mod
+
+        led = ledger_mod.PurchaseLedger.load()
+        led.clear()
+        led.save()
+        self.ledger_label.setText("已标记买不动    0 项")
+        self._append_log("已重置购买标签，下次进调装页会重新试探所有位", "act")
 
     def _on_shop(self, shop_obj: object) -> None:
         progress = getattr(shop_obj, "progress", None)
@@ -605,6 +732,9 @@ class MainWindow(QMainWindow):
         self.stage_label.setText(data.get("stage") or "—")
         bought = data.get("bought") or 0
         self.bought_label.setText(f"本次购买    {bought} 次")
+        blocked = data.get("blocked")
+        if blocked is not None:
+            self.ledger_label.setText(f"已标记买不动    {blocked} 项")
         filled = data.get("filled") or {}
         for key, (count, bar) in self.mod_bars.items():
             done = filled.get(key, False)
@@ -695,11 +825,11 @@ class MainWindow(QMainWindow):
             if not self._preview_hwnd or self._preview_rect is None:
                 if not self._resolve_preview_target():
                     return
-            elif not game_window.user32.IsWindow(self._preview_hwnd):
+            elif not mlgg.core.window.user32.IsWindow(self._preview_hwnd):
                 if not self._resolve_preview_target():
                     return
 
-            frame = detect.Frame.grab_window(
+            frame = mlgg.vision.detect.Frame.grab_window(
                 self._preview_rect, self._preview_hwnd, self._preview_offset
             )
             self.preview.show_frame(frame)
@@ -708,14 +838,14 @@ class MainWindow(QMainWindow):
 
     def _resolve_preview_target(self) -> bool:
         """定位游戏窗口并缓存客户区几何，成功返回 True。"""
-        import rpa_core
+        import mlgg.core.input
 
         try:
-            pids = game_window.find_pids(game_window.DEFAULT_EXE)
+            pids = mlgg.core.window.find_pids(mlgg.core.window.DEFAULT_EXE)
             if not pids:
                 self.preview.show_hint("未检测到游戏窗口")
                 return False
-            geo = game_window.pick_game_window(game_window.enum_windows(pids))
+            geo = mlgg.core.window.pick_game_window(mlgg.core.window.enum_windows(pids))
             if geo is None:
                 self.preview.show_hint("未找到可见的游戏窗口")
                 return False
@@ -724,7 +854,7 @@ class MainWindow(QMainWindow):
             return False
 
         self._preview_hwnd = geo.hwnd
-        self._preview_rect = rpa_core.ClientRect(
+        self._preview_rect = mlgg.core.input.ClientRect(
             geo.client_origin["x"],
             geo.client_origin["y"],
             geo.client_local["width"],
@@ -737,15 +867,15 @@ class MainWindow(QMainWindow):
         return True
 
     def _refresh_game_status(self) -> None:
-        running = steam.is_running()
+        running = mlgg.core.steam.is_running()
         self.conn_dot.setStyleSheet(
             f"color: {self._palette.green if running else self._palette.red};"
         )
         self.conn_text.setText("已连接" if running else "未连接")
         if running:
             try:
-                pids = game_window.find_pids(game_window.DEFAULT_EXE)
-                geo = game_window.pick_game_window(game_window.enum_windows(pids))
+                pids = mlgg.core.window.find_pids(mlgg.core.window.DEFAULT_EXE)
+                geo = mlgg.core.window.pick_game_window(mlgg.core.window.enum_windows(pids))
                 if geo is not None:
                     self.kv_pid.setText(f"PID    {geo.pid}")
                     self.kv_process.setText("进程    运行中")
@@ -755,7 +885,8 @@ class MainWindow(QMainWindow):
                     # 顺手把预览目标一起缓存，避免下一帧再查一次窗口
                     self._resolve_preview_target()
                     return
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001,S110 - 窗口刚重建时枚举可能失败
+                # 下面统一落到「未检测」，状态栏看得见，不是无声失败。
                 pass
         self.kv_pid.setText("PID    —")
         self.kv_process.setText("进程    未检测")
@@ -778,7 +909,7 @@ class MainWindow(QMainWindow):
 
 
 def main(argv: list[str] | None = None) -> int:
-    game_window.set_dpi_awareness()
+    mlgg.core.window.set_dpi_awareness()
     app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("少女庭园 自动化")
     font = QFont("Microsoft YaHei UI", 9)

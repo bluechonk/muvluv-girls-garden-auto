@@ -1,10 +1,10 @@
-"""定位游戏窗口并计算几何信息，供外置 RPA 使用。
+"""定位游戏窗口并计算几何信息。
 
 设计要点：
 - 必须先声明 Per-Monitor DPI 感知，否则高 DPI 缩放下 API 返回的是虚拟化坐标，
   后续注入鼠标会整体偏移。这个调用必须早于任何窗口 API。
 - 同时给出三种矩形：window（含不可见边框）、frame（DWM 实际可见外框）、
-  client（客户区，即游戏真正绘制区域）。RPA 取点一律以 client 为基准。
+  client（客户区，即游戏真正绘制区域）。所有取点一律以 client 为基准。
 - 只用 ctypes，不引入第三方依赖，避免给辅助工具增加打包负担。
 """
 
@@ -14,6 +14,7 @@ import argparse
 import ctypes
 import json
 import sys
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import asdict, dataclass, field
 
@@ -283,6 +284,37 @@ def activate(hwnd: int) -> None:
             user32.AttachThreadInput(current_thread, target_thread, False)
 
 
+def foreground_hwnd() -> int:
+    """当前前台窗口句柄，无前台时返回 0。"""
+    return int(user32.GetForegroundWindow() or 0)
+
+
+@contextmanager
+def borrow_foreground(hwnd: int):
+    """临时把 hwnd 提到前台，退出时把焦点还给原来那个窗口。
+
+    为什么需要它：Unity New Input System 走 Raw Input，只认前台窗口，
+    后台窗口收到的 SendInput 会被直接丢弃。所以「点击生效」和「不抢焦点」
+    天生冲突——光标位置可以点完还原，输入焦点还原不了。
+
+    折中办法是把前台借过来用一下马上还：整个过程几十毫秒，用户既不会
+    看到窗口跳动，也不会丢失正在输入的焦点。游戏本来就在前台时不做任何事。
+
+    归还前再确认一次前台仍是游戏：期间用户可能已经自己切走了，
+    硬抢回来反而更扰民。
+    """
+    previous = foreground_hwnd()
+    if previous == hwnd:
+        yield False
+        return
+    activate(hwnd)
+    try:
+        yield True
+    finally:
+        if previous and foreground_hwnd() == hwnd:
+            activate(previous)
+
+
 def format_report(geo: WindowGeometry, dpi_mode: str) -> str:
     c = geo.client
     w = geo.window
@@ -331,12 +363,12 @@ def main(argv: list[str] | None = None) -> int:
 
     pids = find_pids(args.exe)
     if not pids:
-        print(f"未找到进程 {args.exe}，游戏可能未启动。", file=sys.stderr)
+        print(f"process {args.exe} not found, game may not be running.", file=sys.stderr)
         return 1
 
     windows = enum_windows(pids)
     if not windows:
-        print(f"进程 {pids} 存在但没有顶层窗口。", file=sys.stderr)
+        print(f"process {pids} exists but no top-level window.", file=sys.stderr)
         return 1
 
     if args.all:
@@ -348,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         geo = pick_game_window(windows)
         if geo is None:
-            print("未找到可见的游戏窗口。", file=sys.stderr)
+            print("no visible game window found.", file=sys.stderr)
             return 1
         if args.activate:
             activate(geo.hwnd)

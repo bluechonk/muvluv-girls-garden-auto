@@ -22,14 +22,15 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import detect
-import ocr
+import mlgg.vision.detect
+from mlgg.vision.detect import Frame
+from mlgg.vision import ocr
 
 # 缓存有效期：10 分钟
 CACHE_TTL = 600.0
 
 # 缓存落盘位置，与 config 同级
-CACHE_PATH = Path(__file__).resolve().parent.parent / "config" / "shop_state.json"
+CACHE_PATH = Path(__file__).resolve().parents[3] / "config" / "shop_state.json"
 
 # 四个主模块的 tab 坐标。用 OCR 读出的文字中心实测校准——
 # 原来配的 0.425/0.525/0.625 分别偏了 0.016/0.035/0.054，
@@ -225,16 +226,18 @@ def _group_into_items(boxes: list[ocr.TextBox]) -> list[list[ocr.TextBox]]:
 _LOCKED_HINT = "通关区域"
 
 
-def _switch_and_settle(session, pos: tuple[float, float], wait: float = 1.4) -> detect.Frame:
+def _switch_and_settle(session, pos: tuple[float, float], wait: float = 1.4) -> Frame:
     """切 tab 并等画面稳定，返回稳定后的截图。
 
     单纯 sleep 固定时长不够可靠：切 tab 后内容有淡入动画，
     过早截图会读到上一个 tab 的残留（实测采掘页的内容被读进了圣遗物页）。
     这里轮询到连续两帧一致才认为稳定。
     """
-    import rpa_core
+    import mlgg.core.input
 
-    rpa_core.click_norm_preserving_cursor(session.rect, pos[0], pos[1])
+    mlgg.core.input.click_norm_preserving_cursor(
+        session.rect, pos[0], pos[1], hwnd=session.hwnd
+    )
     prev = None
     stable = 0
     deadline = time.time() + 5.0
@@ -254,7 +257,7 @@ def _switch_and_settle(session, pos: tuple[float, float], wait: float = 1.4) -> 
     return session.grab()
 
 
-def _frame_signature(frame: detect.Frame) -> bytes:
+def _frame_signature(frame: Frame) -> bytes:
     """取内容区采样点指纹，用于判断画面是否稳定。"""
     xa, ya = int(0.15 * frame.width), int(0.25 * frame.height)
     xb, yb = int(0.85 * frame.width), int(0.70 * frame.height)
@@ -265,22 +268,22 @@ def _frame_signature(frame: detect.Frame) -> bytes:
     return bytes(buf)
 
 
-def _is_locked_hint(frame: detect.Frame) -> bool:
+def _is_locked_hint(frame: Frame) -> bool:
     """画面中部是否出现「通关区域 XXX 后解锁」这类锁定提示。
 
     磁盘/单元子 tab 需要通关区域 100 层才解锁，点击后不切换，
     而是在画面中间弹一条提示。
     """
-    texts = ocr.read_text(frame, roi=(0.20, 0.35, 0.85, 0.62))
+    texts = mlgg.vision.ocr.read_text(frame, roi=(0.20, 0.35, 0.85, 0.62))
     return any(_LOCKED_HINT in t for t in texts)
 
 
-def read_module(frame: detect.Frame, key: str, label: str) -> ModuleState:
+def read_module(frame: Frame, key: str, label: str) -> ModuleState:
     """读取当前显示模块的状态。
 
     只取内容区（排除左侧 tab 列与底部按钮条），避免把 tab 文字当成条目。
     """
-    boxes = ocr.read_items(frame, roi=(0.13, 0.19, 0.99, 0.80))
+    boxes = mlgg.vision.ocr.read_items(frame, roi=(0.13, 0.19, 0.99, 0.80))
     groups = _group_into_items(boxes)
     items: list[ItemState] = []
     for g in groups:
@@ -297,9 +300,9 @@ def read_module(frame: detect.Frame, key: str, label: str) -> ModuleState:
     return ModuleState(key=key, label=label, items=items)
 
 
-def read_daily_count(frame: detect.Frame) -> str:
+def read_daily_count(frame: Frame) -> str:
     """读取「今日购买次数：0/12」。"""
-    boxes = ocr.read_items(frame, roi=(0.13, 0.80, 0.75, 0.90))
+    boxes = mlgg.vision.ocr.read_items(frame, roi=(0.13, 0.80, 0.75, 0.90))
     for b in boxes:
         m = re.search(r"(\d+)\s*/\s*(\d+)", b.text)
         if m:
@@ -341,9 +344,6 @@ def collect(session) -> ShopState:
     每次切 tab 后都要等页面渲染完再截图，否则会读到上一个 tab 的内容
     （实测不等刷新会导致四个子 tab 读到同一份数据，条目重复 4 遍）。
     """
-    import shop
-
-    sp = shop.Shop(session)
     modules: dict[str, ModuleState] = {}
 
     # 每日页：四个子 tab 各读一次，合成一个模块
@@ -355,7 +355,7 @@ def collect(session) -> ShopState:
         # 未解锁的子 tab（磁盘/单元需通关区域 100 层）点了会弹「通关区域 X 后解锁」，
         # 内容不切换。识别到提示就跳过，避免把同一份内容重复记多次。
         if _is_locked_hint(frame):
-            print(f"    子 tab {label} 未解锁，跳过", flush=True)
+            print(f"    sub tab {label} locked, skip", flush=True)
             continue
         sub = read_module(frame, sub_key, label)
         for it in sub.items:
@@ -382,7 +382,7 @@ def collect(session) -> ShopState:
     frame = session.grab()
     return ShopState(
         ts=time.time(),
-        resource=shop.read_resource(frame),
+        resource=mlgg.bot.shop.read_resource(frame),
         daily_count=read_daily_count(frame),
         modules=modules,
     )

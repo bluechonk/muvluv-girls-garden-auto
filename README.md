@@ -1,19 +1,27 @@
-# Muv-Luv 少女庭园 外置 RPA
+# Muv-Luv 少女庭园 迷宫自动探索 Bot
 
-对《Muv-Luv 少女庭园》做外置自动化，不修改、不注入游戏本体，只通过窗口截图与鼠标操作驱动。
+基于视觉识别的 GUI 自动化 Bot，用于《Muv-Luv 少女庭园》的迷宫自动探索。
+截取游戏窗口画面、按颜色特征与 OCR 识别界面状态、模拟鼠标点击推进流程。
+不注入进程、不读取游戏内存、不修改网络数据。
 
 面向的玩法是刷迷宫：进迷宫 → 打完 → 结算页把本次探索专属资源「龙宫矿」花光 →
 退出 → 再来一轮，全自动。
 
 完整技术路线、实测环境、坐标体系与判据表见 [docs/README.md](docs/README.md)。
+代码分层与目录职责见 [docs/architecture.md](docs/architecture.md)。
+各页面的识别标签与特征值见 [docs/page-fingerprints.md](docs/page-fingerprints.md)。
+龙宫矿的按位购买与打标跳过策略见 [docs/purchase-strategy.md](docs/purchase-strategy.md)。
 
 ## 特点
 
-- **不抢鼠标**：点击用合并的单次 `SendInput` 完成，7ms 内移动、按下、抬起、还原，
-  光标回读位置与点击前一致。截图走 `PrintWindow`，游戏被完全遮挡时仍能识别。
+- **不抢鼠标也不抢焦点**：点击用合并的单次 `SendInput` 完成，7ms 内移动、按下、抬起、
+  还原，光标回读位置与点击前一致（实测采样 1775 次，光标 0% 被移动）；
+  焦点则完全不碰——游戏在后台时暂停等待而非切前台。
+  截图走 `PrintWindow`，游戏被完全遮挡时仍能识别。
 - **不碰游戏内存**：纯外置。进程枚举、窗口枚举、GDI 截图、输入注入，全部走 Win32 API。
 - **资源必须花光**：右上角龙宫矿是本次探索的专属资源，退出时剩余会被系统回收。
   程序用 OCR 读数值，只有明确读出 0 才点「完成」，读不到就按未归零处理。
+  所有模块满级时剩余资源本就花不掉，这种情况按正常处理继续下一轮。
 - **长跑加固**：单轮异常只计数不终止；窗口句柄失效自动重新获取；游戏崩溃自动重启回主页；
   卡死时点首页 tab 脱困。
 
@@ -27,22 +35,40 @@ uv sync
 
 ```bash
 # 查看游戏窗口几何
-uv run --no-project python src/mlgg.py geo --activate
+uv run mlgg geo --activate
 
 # 验证坐标链路（只移动不点击，无副作用）
-uv run --no-project python src/mlgg.py selftest --activate
+uv run mlgg selftest --activate
 
 # 按客户区截图
-uv run --no-project python src/mlgg.py shot --out .tmp/shot.png --activate
+uv run mlgg shot --out .tmp/shot.png --activate
 
 # 归一化坐标点击
-uv run --no-project python src/mlgg.py click 0.895 0.848 --activate
+uv run mlgg click 0.895 0.848 --activate
 ```
+
+## 使用前提：游戏必须留在前台
+
+Unity New Input System 走 Raw Input，**只认前台窗口的输入**。
+而把游戏切到前台这个动作本身就会打断你正在用的窗口——两者不可兼得。
+
+本项目选择的策略是**绝不主动抢焦点**：游戏不在前台时，
+点击会暂停等待，你切回游戏它自动继续。
+
+这意味着：
+
+- 想让程序干活，就得把游戏窗口留在前台。
+- 你切去别的应用时程序会停着不动，日志里会有一行
+  `游戏不在前台，暂停点击等待切回`，之后不再刷屏。
+- 等待期间不计入探索轮次，也不会被误判成卡死而重启游戏。
+
+代价是不能一边用电脑一边挂机。这是 Unity 输入机制决定的硬约束，
+不是实现缺陷。
 
 ## 图形界面
 
 ```bash
-uv run --no-project python src/gui/app.py
+uv run python -m mlgg.gui.app
 ```
 
 三栏控制台：左侧调轮次与时长、开关崩溃重启；中间是游戏画面实时预览和当前页面；
@@ -60,10 +86,10 @@ uv run --no-project python src/gui/app.py
 
 ```bash
 # 跑 50 轮
-uv run --no-project python src/auto_loop.py --max-cycles 50
+uv run python -m mlgg.bot.loop --max-cycles 50
 
 # 按时间跑 1 小时
-uv run --no-project python src/auto_loop.py --hours 1 --max-cycles 10000
+uv run python -m mlgg.bot.loop --hours 1 --max-cycles 10000
 ```
 
 | 参数 | 说明 |
@@ -91,13 +117,13 @@ uv run --no-project python src/auto_loop.py --hours 1 --max-cycles 10000
 ## 测试
 
 ```bash
-uv run --no-project python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 ```
 
 `tests/test_geometry.py` 覆盖坐标换算与购买判据。
 `tests/test_classify.py` 用合成帧覆盖页面识别的每条判别分支。
 
-两套都必须在 Windows 上跑：`rpa_core`、`detect`、`screen_capture` 在模块顶层就调
+两套都必须在 Windows 上跑：`input_core`、`detect`、`screen_capture` 在模块顶层就调
 `ctypes.WinDLL`，Linux 上 import 阶段直接抛 `AttributeError`。CI 里 ubuntu job
 只做语法编译，单测全部放 windows-latest。
 

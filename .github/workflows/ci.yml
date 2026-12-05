@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 语法检查与仓库卫生不需要 Windows：源码在 import 阶段就调 ctypes.WinDLL，
-  # 所以全部单测都放 windows job，这里只做编译。
+  # 语法与静态检查不碰 Win32 API，ubuntu 上跑得快。
+  # 所以全部单测都放 windows job，这里只做编译与 lint。
   static:
     name: 语法检查
     runs-on: ubuntu-latest
@@ -32,8 +32,12 @@ jobs:
       - name: 语法编译
         run: uv run python -m compileall -q src tests
 
-  # rpa_core / detect / screen_capture 在模块顶层调 ctypes.WinDLL，
-  # Linux 上 import 即崩（AttributeError: module 'ctypes' has no attribute 'WinDLL'），
+      - name: 静态检查
+        run: uv run ruff check src tests --select F,E9,BLE,S110
+
+  # mlgg.core.input / mlgg.vision.detect / mlgg.core.capture 在模块顶层调
+  # ctypes.WinDLL，Linux 上 import 即崩
+  # （AttributeError: module 'ctypes' has no attribute 'WinDLL'），
   # 全部单测必须放 Windows runner
   test:
     name: 单元测试
@@ -48,11 +52,11 @@ jobs:
       - name: 安装依赖
         run: uv sync --all-extras
 
-      - name: 坐标换算与购买判据
-        run: uv run python -m unittest tests.test_geometry -v
-
-      - name: 页面识别回归
-        run: uv run python -m unittest tests.test_classify -v
+      - name: 全部单测
+        # 用 discover 而不是逐个点名：新增测试文件不会漏跑。
+        # 之前逐个列 tests.test_geometry / tests.test_classify，
+        # 后来加的 test_recovery 就不会被 CI 覆盖。
+        run: uv run python -m unittest discover -s tests -v
 
   hygiene:
     name: 仓库卫生

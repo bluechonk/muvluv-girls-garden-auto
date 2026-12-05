@@ -1,4 +1,4 @@
-"""屏幕矩形截图，供外置 RPA 做画面核验与模板匹配。
+"""屏幕矩形截图，用于画面核验与界面识别。
 
 用 GDI BitBlt 而非 PrintWindow：Unity 用 D3D 渲染，PrintWindow 常返回黑屏，
 BitBlt 抓的是显示器最终合成结果，且与后续鼠标注入共用同一屏幕坐标系。
@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import ctypes
 import struct
-import sys
 import zlib
 from ctypes import wintypes
 
