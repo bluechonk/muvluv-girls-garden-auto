@@ -57,6 +57,12 @@ SUPPORT_TITLES = ("召唤", "外援", "支援", "助战", "SUPPORT", "HELPER")
 EVENT_TITLES = ("事件", "EVENT", "遭遇", "抉择")
 MID_SHOP_TITLES = ("商店", "购买", "SHOP", "补给")
 
+# 游戏主界面的各个 tab 页。这些是正常页面，绝不能被当成弹窗去「关闭」。
+# 实测商店页（底部「商店」tab 高亮）中心大片白、没有标题栏，
+# 会被判成 POPUP，然后循环去点右上角——那里是主页/邮箱图标，
+# 点开一个关一个，无限循环。
+NAV_PAGE_TITLES = ("商店", "道具", "学员", "招募", "社团", "剧情", "编队")
+
 
 def read_title(frame: Frame) -> str:
     """OCR 读左上角标题，返回拼接后的文本。
@@ -411,6 +417,15 @@ def classify(frame: Frame) -> tuple[Page, Features]:
     #   - 调装页中央是白色商品列表（cw≈0.52）
     if f.left_band >= 8 and f.finish_btn > 0.5 and f.center_white > 0.4:
         return Page.SHOP, f
+
+    # 游戏主界面的 tab 页（商店/道具/学员/招募等）：中心大片白，很像弹窗，
+    # 但底部有导航栏。实测商店页 center_white≈0.66，被判成 POPUP，
+    # 循环去点右上角——那里是主页/邮箱图标，点开一个关一个，无限循环。
+    # 有底部导航栏就说明是正常页面，绝不能当弹窗关。
+    if f.nav_bar > 0.35:
+        title = read_title(frame)
+        if any(k in title for k in NAV_PAGE_TITLES):
+            return Page.HOME, f
 
     # 弹窗：中央大片白、底部无粉色主按钮、右下也不是纯白。
     # VICTORY 结算页的动画阶段中央同样很白，但右下角会先整片变白（finish_btn≈1.0），

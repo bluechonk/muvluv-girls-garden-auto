@@ -72,12 +72,15 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
 
         btn = find_close_button(frame)
         if btn is None:
-            # 找不到视觉锚点就点右上角常见位置。这一步只在已经确认是弹窗时
-            # 才做，不会误伤正常页面。
-            btn = (0.963, 0.055)
+            # 找不到 X 就停手，不再点「右上角常见位置」兜底。
+            # 实测那个位置 (0.963, 0.055) 在主界面上是设置齿轮：
+            # 点它打开设置菜单，菜单的 X 关掉后回到主界面，又点齿轮，
+            # 连续 13 轮死循环。没有可靠的 X 锚点说明这一页不该在这里关，
+            # 交回主循环按页面类型处理。
             if verbose:
-                print("    弹窗未找到 X，点右上角兜底", flush=True)
-        elif verbose:
+                print("    未找到 X 锚点，停止清理交给主循环", flush=True)
+            return closed
+        if verbose:
             print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})", flush=True)
 
         rpa_core.click_norm_preserving_cursor(session.rect, btn[0], btn[1])

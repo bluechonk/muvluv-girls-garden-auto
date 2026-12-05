@@ -307,6 +307,45 @@ class ClassifyTest(unittest.TestCase):
         page, _ = classify_with(self._x_frame(True))
         self.assertEqual(page, states.Page.POPUP)
 
+    def test_nav_page_is_not_popup(self):
+        """带底部导航栏的 tab 页（商店/道具/学员等）不能判成弹窗。
+
+        实测商店页 center_white≈0.66，被判成 POPUP，循环去点右上角——
+        那里是主页/邮箱图标，点开一个关一个，无限循环 13 轮以上。
+        有底部导航栏就说明是正常页面。
+
+        商品区用灰色卡片而不是整片白：真实商店页 full_white 只有 0.18，
+        整片白会先被 full_white > 0.85 的加载判据吃掉。
+        """
+        rows = [(0.20 + i * 0.14, 0.20 + i * 0.14 + 0.11) for i in range(4)]
+
+        def paint(nx: float, ny: float):
+            if ny >= 0.90:
+                return WHITE  # 底部导航栏
+            for y0, y1 in rows:
+                if y0 <= ny <= y1:
+                    return GREY  # 商品卡片
+            return WHITE  # 卡片之间的白底
+
+        page, feat = classify_with(build(paint), title="商店")
+        self.assertEqual(page, states.Page.HOME)
+        self.assertGreater(feat.nav_bar, 0.35)
+
+    def test_popup_needs_no_nav(self):
+        """没有导航栏的白底浮层不能因为上面那条判据被放行成正常页面。
+
+        这类浮层由 has_close_x 或 dialog_bar/dialog_btn 判据兜住，
+        不是靠 center_white。这里只验证 nav_bar 确实低，不会误入 HOME。
+        """
+
+        def paint(nx: float, ny: float):
+            if 0.15 <= ny <= 0.85:
+                return WHITE
+            return DARK
+
+        _, feat = classify_with(build(paint))
+        self.assertLess(feat.nav_bar, 0.35)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
