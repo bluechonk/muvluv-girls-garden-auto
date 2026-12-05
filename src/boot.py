@@ -88,9 +88,15 @@ KNOWN_ADVANCE = {
 
 
 def has_relogin_button(frame: detect.Frame) -> bool:
-    """弹窗底部中央是否有粉色按钮，用于识别「需要重新登录」这类必须回标题的弹窗。
+    """是否为「需要重新登录」弹窗。
 
-    普通每日登录奖励弹窗底部没有粉色主按钮，只有右上角关闭。
+    必须同时满足两条，缺一条就会误判：
+
+    1. 底部中央有粉色主按钮。
+    2. OCR 读到「重新登录」「日期变更」之类的字样。
+
+    早期只看粉色：实测设置菜单那个位置恰好有白色按钮，被当成粉色，
+    于是循环去点「返回标题界面」，把好好的游戏踢回标题页。
     """
     x0, y0, x1, y1 = POPUP_BTN_ROI
     xa, ya = int(x0 * frame.width), int(y0 * frame.height)
@@ -102,7 +108,19 @@ def has_relogin_button(frame: detect.Frame) -> bool:
             r, g, b = frame.pixel(x, y)
             if r > 200 and g < 130 and b > 90 and (r - g) > 90:
                 hit += 1
-    return n > 0 and hit / n > 0.25
+    if not (n > 0 and hit / n > 0.25):
+        return False
+
+    # 颜色只是快速排除，必须再读文字确认。读不到就当不是——
+    # 误判成重新登录会把游戏踢回标题页，代价远大于漏判。
+    try:
+        import ocr
+
+        texts = ocr.read_items(frame)
+    except Exception:  # noqa: BLE001 - OCR 不可用时按否处理，避免误踢
+        return False
+    joined = "".join(t.text for t in texts)
+    return any(k in joined for k in ("重新登录", "重新登入", "日期变更", "重新登陸"))
 
 
 class BootError(RuntimeError):

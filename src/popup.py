@@ -23,7 +23,23 @@ def find_close_button(frame: detect.Frame) -> tuple[float, float] | None:
     return states.find_close_x(frame)
 
 
-def dismiss_all(session, max_rounds: int = 6, verbose: bool = True) -> int:
+def _frame_signature(frame: detect.Frame) -> int:
+    """画面指纹：抽稀采样求像素和，用来判断「点了之后画面到底变没变」。
+
+    不能用「页面类型是否相同」判断——弹窗是嵌套的。实测设置菜单关闭后
+    露出底下的限时商店弹窗，两次都判成 POPUP，按类型判重会误以为
+    「上一次点击没生效」，直接放弃清理，把没关完的弹窗留给主循环，
+    然后主循环每次只关一层、立刻又被判成 POPUP，来回死循环。
+    """
+    total = 0
+    for y in range(0, frame.height, 7):
+        for x in range(0, frame.width, 7):
+            r, g, b = frame.pixel(x, y)
+            total += r + g + b
+    return total
+
+
+def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
     """反复关闭遮挡弹窗，直到画面回到可识别的正常页面。
 
     只在页面确实被判为 POPUP / UNKNOWN 时才动手。早期版本在正常页面上也
@@ -31,13 +47,14 @@ def dismiss_all(session, max_rounds: int = 6, verbose: bool = True) -> int:
     10 次，一次也没关掉任何东西——那种空转比不清理更糟，会把点击浪费在
     无意义的位置上。
 
-    每次点击后重新识别：画面没变就说明这一点没用，立即停止，不硬撑到
-    max_rounds。
+    判重靠画面指纹而不是页面类型：弹窗会嵌套（设置菜单 → 限时商店），
+    两次都判 POPUP 但实际是两层不同的弹窗，按类型判重会提前放弃。
+    只有画面真的没变化，才说明这次点击无效，立即停止。
     """
     import rpa_core
 
     closed = 0
-    last_page: states.Page | None = None
+    last_sig: int | None = None
     for _ in range(max_rounds):
         frame = session.grab()
         page, _ = states.classify(frame)
@@ -45,12 +62,13 @@ def dismiss_all(session, max_rounds: int = 6, verbose: bool = True) -> int:
         if page not in (states.Page.POPUP, states.Page.UNKNOWN):
             return closed
 
-        # 连续两次判成同一个弹窗，说明上一次点击没生效，再点也没用
-        if page == last_page:
+        sig = _frame_signature(frame)
+        # 画面和上一次完全一样，说明上一次点击没生效，再点也没用
+        if last_sig is not None and abs(sig - last_sig) < 5000:
             if verbose:
-                print(f"    弹窗未关闭（{page.value} 未变），停止清理", flush=True)
+                print("    画面无变化，停止清理", flush=True)
             return closed
-        last_page = page
+        last_sig = sig
 
         btn = find_close_button(frame)
         if btn is None:
