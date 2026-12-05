@@ -120,13 +120,18 @@ def _x_score(mask: bytearray, W: int, cx: int, cy: int, size: int) -> int:
     放在 states 里而不是 popup 里：classify 要用它判弹窗，而 popup 又要用
     classify 判页面，两边互相引用会形成循环导入。
 
-    X 的两条臂约 4~5px 宽，三条判据缺一不可：
+    X 的两条臂约 4~5px 宽，四条判据缺一不可：
 
     1. 对角线覆盖率：沿两条对角线采样，每点 ±1px 内有白像素。
     2. 臂是实心的：每个采样点周围 3×3 里至少 6 个白像素。
        实测散落的白字噪点也能凑出高覆盖率（每行只有 1~2 个孤立白点），
-       但凑不出实心臂。这一条是区分「X」和「白色文字」的关键。
+       但凑不出实心臂。
     3. 四角必须空：X 的四角是背景，实心图标的四角是白的。
+    4. 外圈必须干净：X 是独立浮在背景上的，紧邻外圈几乎无白像素。
+       实测主界面右上角的齿轮图标（0.963, 0.055）也能凑出实心对角线，
+       但它周围挤着邮箱、主页等一堆白色图标——这一条把它们排除掉。
+       漏掉这条的后果很严重：齿轮被当成 X，点它打开设置菜单，
+       关掉菜单后又点齿轮，来回死循环。
     """
     half = size // 2
     rows = len(mask) // W
@@ -167,9 +172,31 @@ def _x_score(mask: bytearray, W: int, cx: int, cy: int, size: int) -> int:
             if white(cx + sx * half, cy + sy * half):
                 corner_hits += 1
 
-    # 实测真实 X：diag≈0.88~0.96，solid≈0.85+，best_run≈size*0.9
-    # 实测白字噪点：diag 能到 0.85，但 solid 通常 < 0.2
-    if diag_ratio < 0.80 or solid_ratio < 0.70 or best_run < size * 0.6 or corner_hits > 1:
+    # 外圈干净度：在边长 size*1.6 的方环上采样，统计白像素占比
+    ring = int(size * 0.8)
+    ring_total = ring_hits = 0
+    for i in range(-ring, ring + 1, 2):
+        for px, py in (
+            (cx + i, cy - ring),
+            (cx + i, cy + ring),
+            (cx - ring, cy + i),
+            (cx + ring, cy + i),
+        ):
+            ring_total += 1
+            if white(px, py):
+                ring_hits += 1
+    ring_ratio = ring_hits / ring_total if ring_total else 1.0
+
+    # 实测真实 X：diag≈0.88~0.96，solid≈0.85+，best_run≈size*0.9，
+    #   外圈白像素占比 < 0.05（周围是干净的深色背景）
+    # 实测齿轮图标：对角线也能过，但外圈挤满其他白色图标，ring_ratio > 0.3
+    if (
+        diag_ratio < 0.80
+        or solid_ratio < 0.70
+        or best_run < size * 0.6
+        or corner_hits > 1
+        or ring_ratio > 0.12
+    ):
         return 0
     return int(diag_ratio * 100)
 

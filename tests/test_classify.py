@@ -273,6 +273,31 @@ class ClassifyTest(unittest.TestCase):
         """没有 X 的画面不能报出位置，否则会去点空白处。"""
         self.assertIsNone(states.find_close_x(self._x_frame(False)))
 
+    def test_gear_icon_is_not_x(self):
+        """主界面右上角的齿轮图标不能被当成 X。
+
+        实测齿轮也能凑出实心对角线，但它周围挤着邮箱、主页等白色图标。
+        漏掉这条判据的后果：点齿轮打开设置菜单，关掉菜单又点齿轮，
+        实测来回死循环 13 轮以上。
+        """
+        cx, cy, half = int(0.963 * W), int(0.055 * H), 16
+        # 齿轮本体：实心对角线（会被几何判据接受）
+        # 周围一圈：密集白色图标（外圈判据必须把它排除）
+        ring_r = 30
+
+        def paint(nx: float, ny: float):
+            px, py = nx * W, ny * H
+            dx, dy = abs(px - cx), abs(py - cy)
+            if dx <= half and dy <= half and abs(dx - dy) <= 2:
+                return WHITE
+            # 周围图标：外圈方环上的白块
+            if ring_r - 6 <= max(dx, dy) <= ring_r:
+                if (int(px) // 8 + int(py) // 8) % 3 == 0:
+                    return WHITE
+            return DARK_BLUE
+
+        self.assertIsNone(states.find_close_x(build(paint)))
+
     def test_float_popup_classified_as_popup(self):
         """带 X 的浮层弹窗必须判成 POPUP，不能被加载插画判据吃掉。
 
