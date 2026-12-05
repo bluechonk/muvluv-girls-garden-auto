@@ -26,6 +26,7 @@ import popup
 import rpa_core
 import shop
 import states
+import steam
 
 # 各页面动作坐标（归一化，相对客户区）
 RELIC_FIRST_CARD = (0.230, 0.492)
@@ -88,6 +89,36 @@ class Session:
             geo.client_origin["x"] - geo.window["left"],
             geo.client_origin["y"] - geo.window["top"],
         )
+
+    def ensure_alive(self) -> bool:
+        """确认进程与窗口都还在；句柄失效时重新获取。
+
+        长跑中游戏可能崩溃重启、窗口可能被重建，hwnd 会失效。
+        每轮调用一次，失效则刷新；进程没了返回 False 由调用方决定是否重启。
+        """
+        if not game_window.user32.IsWindow(self.hwnd) or not steam.is_running():
+            try:
+                self.refresh_window()
+                return True
+            except SystemExit:
+                return False
+        # 窗口尺寸变了（用户拖拽）也要重新算客户区
+        geo = game_window.get_geometry(self.hwnd, 0)
+        if (
+            geo.client_local["width"] != self.rect.width
+            or geo.client_local["height"] != self.rect.height
+        ):
+            self.rect = rpa_core.ClientRect(
+                geo.client_origin["x"],
+                geo.client_origin["y"],
+                geo.client_local["width"],
+                geo.client_local["height"],
+            )
+            self.offset = (
+                geo.client_origin["x"] - geo.window["left"],
+                geo.client_origin["y"] - geo.window["top"],
+            )
+        return True
 
     def ensure_foreground(self) -> None:
         """截图前确保游戏在前台。
@@ -163,25 +194,88 @@ def describe(page: states.Page) -> str:
     }[page]
 
 
-def run(max_cycles: int, stall_limit: int, quiet: bool) -> int:
+def run(
+    max_cycles: int,
+    stall_limit: int,
+    quiet: bool,
+    max_hours: float = 0.0,
+    restart_on_crash: bool = True,
+) -> int:
+    """自动探索主循环。
+
+    max_hours > 0 时按时间跑（到点才退出），max_cycles 仍作为安全上限。
+    单轮内的任何异常都被捕获并记录，不会终止整个循环——
+    长跑一小时，偶发的截图失败、OCR 抖动、窗口重建都不该让进程退出。
+    """
     sess = Session()
     last_page: states.Page | None = None
     same_count = 0
     cycles = 0
+    errors = 0
+    restarts = 0
+    started = time.time()
+    deadline = started + max_hours * 3600 if max_hours > 0 else None
 
     # 进游戏后可能挂着公告、签到、活动提示等各种弹窗，先把它们全关掉，
     # 否则后续识别和点击都会被遮挡层干扰。
     if not quiet:
         print("清理启动弹窗...")
-    closed = popup.dismiss_all(sess, verbose=not quiet)
-    if not quiet:
-        print(f"  关闭 {closed} 个弹窗")
+    try:
+        closed = popup.dismiss_all(sess, verbose=not quiet)
+        if not quiet:
+            print(f"  关闭 {closed} 个弹窗")
+    except Exception as exc:  # noqa: BLE001 - 启动清理失败不应阻断主循环
+        print(f"  启动弹窗清理异常（忽略继续）：{exc}", flush=True)
 
     if not quiet:
         print(f"窗口客户区 {sess.rect.width}x{sess.rect.height} @ ({sess.rect.x},{sess.rect.y})")
+        if deadline:
+            print(f"计划运行 {max_hours} 小时，轮次上限 {max_cycles}")
 
     while cycles < max_cycles:
-        page, feat = sess.snapshot()
+        if deadline is not None and time.time() >= deadline:
+            print(f"达到运行时长 {max_hours} 小时，正常退出", flush=True)
+            break
+
+        try:
+            page, feat = sess.snapshot()
+        except Exception as exc:  # noqa: BLE001
+            errors += 1
+            print(f"  截图/识别失败（第 {errors} 次）：{exc}", flush=True)
+            time.sleep(1.5)
+            # 连续失败说明窗口没了，尝试恢复
+            if errors % 5 == 0:
+                if not sess.ensure_alive():
+                    if restart_on_crash:
+                        restarts += 1
+                        print(f"  游戏进程丢失，第 {restarts} 次尝试重启", flush=True)
+                        try:
+                            sess.hwnd, sess.rect, sess.offset = boot.boot_until_home()
+                            last_page = None
+                            same_count = 0
+                        except Exception as boot_exc:  # noqa: BLE001
+                            print(f"  重启失败：{boot_exc}", flush=True)
+                            time.sleep(10)
+                    else:
+                        print("  游戏进程丢失，已停止", flush=True)
+                        return 4
+            continue
+
+        # 每轮确认窗口还活着；句柄失效时刷新
+        try:
+            if not sess.ensure_alive():
+                if restart_on_crash:
+                    restarts += 1
+                    print(f"  窗口失效，第 {restarts} 次尝试恢复", flush=True)
+                    sess.hwnd, sess.rect, sess.offset = boot.boot_until_home()
+                    last_page = None
+                    same_count = 0
+                    continue
+                print("  窗口失效且不允许重启，退出", flush=True)
+                return 4
+        except Exception as exc:  # noqa: BLE001
+            errors += 1
+            print(f"  窗口检查异常（忽略）：{exc}", flush=True)
 
         if page != last_page:
             if not quiet:
@@ -195,155 +289,193 @@ def run(max_cycles: int, stall_limit: int, quiet: bool) -> int:
         else:
             same_count += 1
 
-        # 战斗：SKIP 可点就点，不可点就等战斗自己打完进 VICTORY 页。
-        # 战斗全自动十余秒结束，能跳过就省十几秒；跳不了也不能干等，
-        # 要持续轮询等 VICTORY 出现，再由下一步分支点右下角按钮。
-        if page == states.Page.BATTLE:
-            frame = sess.grab()
-            if shop.skip_clickable(frame):
-                if not quiet:
-                    print("  -> SKIP")
-                sess.click_norm(*BATTLE_SKIP)
-                time.sleep(0.8)
-            else:
-                if not quiet:
-                    print("  .. SKIP 不可点，等战斗结束")
-                time.sleep(1.2)
+        try:
+            action_result = _handle_page(sess, page, quiet)
+        except Exception as exc:  # noqa: BLE001
+            errors += 1
+            print(f"  页面动作异常（第 {errors} 次，页面 {page.value}）：{exc}", flush=True)
+            time.sleep(1.5)
             continue
 
-        # 加载过场或被遮挡时只等待，不动作
-        if page == states.Page.LOADING:
-            if not quiet:
-                print("  .. 加载中或被遮挡，等待")
-            time.sleep(0.8)
+        if action_result == "stop":
+            return 3
+        if action_result == "reset":
+            last_page = None
+            same_count = 0
             continue
+        if action_result == "acted":
+            cycles += 1
+            same_count = 0
 
-        # 弹窗（每日登录、签到、公告、活动提示、重新登录等）
-        if page == states.Page.POPUP:
-            frame = sess.grab()
-            if boot.has_relogin_button(frame):
-                # 「由于日期变更，需要重新登录」：点返回标题，然后重走启动流程
-                print("  -> 检测到重新登录弹窗，返回标题并重新登录", flush=True)
-                sess.click_norm(*boot.RELOGIN_BTN)
-                time.sleep(3.0)
-                sess.hwnd, sess.rect, sess.offset = boot.boot_until_home()
-                last_page = None
-                same_count = 0
-                continue
-            # 「龙宫矿还有剩余，确定要结束吗？」：资源没花完绝不能点 OK，
-            # 点了资源就被回收，等于白打。先点「取消」回到调装页继续花。
-            ore = shop.read_resource(frame)
-            if ore is not None and ore > 0 and popup.find_close_button(frame) is None:
-                print(f"  -> 资源还剩 {ore}，点「取消」回到调装页继续花", flush=True)
-                sess.click_norm(*CONFIRM_CANCEL)
-                time.sleep(1.5)
-                continue
-            # 各类弹窗的关闭按钮位置不固定，用视觉检测找右上角的白色 X
-            btn = popup.find_close_button(frame)
-            if btn is None:
-                # 找不到 X 就点右上角常见位置兜底
-                btn = POPUP_CLOSE
-            if not quiet:
-                print(f"  -> 关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
-            sess.click_norm(*btn)
-            time.sleep(1.2)
-            continue
-
-        # 非战斗页面长时间不变，视为卡死
+        # 非战斗页面长时间不变，视为卡死：尝试点一次首页脱困而不是直接退出
         if same_count > stall_limit:
-            print(f"卡死：停留在 {describe(page)} 超过 {stall_limit} 次轮询，退出", flush=True)
-            return 2
+            print(f"卡死：停留在 {describe(page)} 超过 {stall_limit} 次轮询，尝试脱困", flush=True)
+            try:
+                sess.click_norm(*TAB_HOME)
+                time.sleep(2.0)
+            except Exception:  # noqa: BLE001 - 脱困动作失败不影响后续
+                pass
+            same_count = 0
+            last_page = None
+            cycles += 1
 
-        if page == states.Page.RELIC:
+    elapsed = time.time() - started
+    print(
+        f"循环结束：{cycles} 轮，耗时 {elapsed / 60:.1f} 分钟，"
+        f"异常 {errors} 次，重启 {restarts} 次",
+        flush=True,
+    )
+    return 0
+
+
+def _handle_page(sess: Session, page: states.Page, quiet: bool) -> str:
+    """处理单个页面，返回动作结果标记。
+
+    "acted"  已执行一个推进动作
+    "reset"  页面状态已重置（如重新登录），需要重新识别
+    "stop"   需要人工介入，调用方应停止
+    "wait"   只是等待，不算一次动作
+    """
+    # 战斗：SKIP 可点就点，不可点就等战斗自己打完进 VICTORY 页
+    if page == states.Page.BATTLE:
+        frame = sess.grab()
+        if shop.skip_clickable(frame):
             if not quiet:
-                print("  -> 选第一张遗物")
-            sess.click_norm(*RELIC_FIRST_CARD)
-            sess.wait_page_change(page)
-            cycles += 1
-        elif page == states.Page.ROUTE:
-            if not quiet:
-                print("  -> 确认路线")
-            sess.click_norm(*ROUTE_CONFIRM)
-            sess.wait_page_change(page)
-            cycles += 1
-        elif page == states.Page.VICTORY:
-            if not quiet:
-                print("  -> 下一步")
-            sess.click_norm(*NEXT_STEP)
-            sess.wait_page_change(page)
-            cycles += 1
-        elif page == states.Page.SHOP:
-            # 探索结束的结算页。龙宫矿（右上角资源）必须花到 0 才能退出，
-            # 否则退出时会被系统回收，等于白打。
-            if not quiet:
-                print("  -> 调装结算，开始花光龙宫矿")
-            sp = shop.Shop(sess)
-            drained = sp.drain()
-            if drained:
-                print("  龙宫矿已归零，点完成退出探索", flush=True)
-                sess.click_norm(*shop.FINISH_BTN)
-                time.sleep(1.5)
-                # 完成可能触发「龙宫矿还有剩余，确定要结束吗」之类的确认弹窗
-                page2, _ = sess.snapshot()
-                if page2 == states.Page.POPUP:
-                    print("  出现结束确认弹窗，点 OK", flush=True)
-                    sess.click_norm(*CONFIRM_OK)
-                    time.sleep(2.0)
-                sess.wait_page_change(page)
-            else:
-                # 资源没花完就退出会白打，这里必须停下来让人处理
-                print(
-                    "  龙宫矿仍有剩余且无法继续消耗，已停止且不点完成。\n"
-                    "  请人工检查购买额度/素材，或手动花完后再退出探索。",
-                    flush=True,
-                )
-                return 3
-            cycles += 1
-        elif page == states.Page.HOME:
-            # 游戏首页：点底部「关卡」tab 进关卡菜单
-            if not quiet:
-                print("  -> 底部「关卡」tab")
-            sess.click_norm(*TAB_STAGE)
-            time.sleep(1.8)
-            cycles += 1
-        elif page == states.Page.STAGE_MENU:
-            # 关卡菜单：点右上「迷宫探索」入口卡片
-            if not quiet:
-                print("  -> 迷宫探索入口")
-            sess.click_norm(*STAGE_MAZE_ENTRY)
-            time.sleep(2.5)
-            cycles += 1
-        elif page == states.Page.MAZE_HOME:
-            # 迷宫探索页：点右下「探索准备」进关卡准备
-            if not quiet:
-                print("  -> 探索准备")
-            sess.click_norm(*EXPLORE_PREPARE)
-            sess.wait_page_change(page)
-            cycles += 1
-        elif page == states.Page.STAGE_PREP:
-            # 关卡准备页：点「探索」开始战斗
-            if not quiet:
-                print("  -> 开始探索")
-            sess.click_norm(*EXPLORE_START)
-            sess.wait_page_change(page)
-            cycles += 1
+                print("  -> SKIP")
+            sess.click_norm(*BATTLE_SKIP)
+            time.sleep(0.8)
         else:
             if not quiet:
-                print("  -> 未知页面，等待")
-            time.sleep(1.0)
-            cycles += 1
+                print("  .. SKIP 不可点，等战斗结束")
+            time.sleep(1.2)
+        return "wait"
 
-    print(f"达到轮次上限 {max_cycles}，退出", flush=True)
-    return 0
+    # 加载过场或被遮挡时只等待，不动作
+    if page == states.Page.LOADING:
+        if not quiet:
+            print("  .. 加载中或被遮挡，等待")
+        time.sleep(0.8)
+        return "wait"
+
+    # 弹窗（每日登录、签到、公告、活动提示、重新登录、确认结束等）
+    if page == states.Page.POPUP:
+        frame = sess.grab()
+        if boot.has_relogin_button(frame):
+            # 「由于日期变更，需要重新登录」：点返回标题，然后重走启动流程
+            print("  -> 检测到重新登录弹窗，返回标题并重新登录", flush=True)
+            sess.click_norm(*boot.RELOGIN_BTN)
+            time.sleep(3.0)
+            sess.hwnd, sess.rect, sess.offset = boot.boot_until_home()
+            return "reset"
+        # 「龙宫矿还有剩余，确定要结束吗？」：资源没花完绝不能点 OK，
+        # 点了资源就被回收，等于白打。先点「取消」回到调装页继续花。
+        ore = shop.read_resource(frame)
+        if ore is not None and ore > 0 and popup.find_close_button(frame) is None:
+            print(f"  -> 资源还剩 {ore}，点「取消」回到调装页继续花", flush=True)
+            sess.click_norm(*CONFIRM_CANCEL)
+            time.sleep(1.5)
+            return "acted"
+        # 各类弹窗的关闭按钮位置不固定，用视觉检测找右上角的白色 X
+        btn = popup.find_close_button(frame)
+        if btn is None:
+            btn = POPUP_CLOSE
+        if not quiet:
+            print(f"  -> 关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+        sess.click_norm(*btn)
+        time.sleep(1.2)
+        return "acted"
+
+    if page == states.Page.RELIC:
+        if not quiet:
+            print("  -> 选第一张遗物")
+        sess.click_norm(*RELIC_FIRST_CARD)
+        sess.wait_page_change(page)
+        return "acted"
+    if page == states.Page.ROUTE:
+        if not quiet:
+            print("  -> 确认路线")
+        sess.click_norm(*ROUTE_CONFIRM)
+        sess.wait_page_change(page)
+        return "acted"
+    if page == states.Page.VICTORY:
+        if not quiet:
+            print("  -> 下一步")
+        sess.click_norm(*NEXT_STEP)
+        sess.wait_page_change(page)
+        return "acted"
+    if page == states.Page.SHOP:
+        # 探索结束的结算页。龙宫矿（右上角资源）必须花到 0 才能退出，
+        # 否则退出时会被系统回收，等于白打。
+        if not quiet:
+            print("  -> 调装结算，开始花光龙宫矿")
+        sp = shop.Shop(sess)
+        drained = sp.drain()
+        if drained:
+            print("  龙宫矿已归零，点完成退出探索", flush=True)
+            sess.click_norm(*shop.FINISH_BTN)
+            time.sleep(1.5)
+            # 完成可能触发「龙宫矿还有剩余，确定要结束吗」之类的确认弹窗
+            page2, _ = sess.snapshot()
+            if page2 == states.Page.POPUP:
+                print("  出现结束确认弹窗，点 OK", flush=True)
+                sess.click_norm(*CONFIRM_OK)
+                time.sleep(2.0)
+            sess.wait_page_change(page)
+        else:
+            # 资源没花完就退出会白打，这里必须停下来让人处理
+            print(
+                "  龙宫矿仍有剩余且无法继续消耗，已停止且不点完成。\n"
+                "  请人工检查购买额度/素材，或手动花完后再退出探索。",
+                flush=True,
+            )
+            return "stop"
+        return "acted"
+    if page == states.Page.HOME:
+        if not quiet:
+            print("  -> 底部「关卡」tab")
+        sess.click_norm(*TAB_STAGE)
+        time.sleep(1.8)
+        return "acted"
+    if page == states.Page.STAGE_MENU:
+        if not quiet:
+            print("  -> 迷宫探索入口")
+        sess.click_norm(*STAGE_MAZE_ENTRY)
+        time.sleep(2.5)
+        return "acted"
+    if page == states.Page.MAZE_HOME:
+        if not quiet:
+            print("  -> 探索准备")
+        sess.click_norm(*EXPLORE_PREPARE)
+        sess.wait_page_change(page)
+        return "acted"
+    if page == states.Page.STAGE_PREP:
+        if not quiet:
+            print("  -> 开始探索")
+        sess.click_norm(*EXPLORE_START)
+        sess.wait_page_change(page)
+        return "acted"
+
+    if not quiet:
+        print("  -> 未知页面，等待")
+    time.sleep(1.0)
+    return "acted"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="自动探索循环")
     parser.add_argument("--max-cycles", type=int, default=60, help="最大动作轮次")
     parser.add_argument("--stall-limit", type=int, default=15, help="同页面最多轮询次数，超过判定卡死")
+    parser.add_argument("--hours", type=float, default=0.0, help="按时间运行的小时数，0 表示只按轮次")
+    parser.add_argument("--no-restart", action="store_true", help="游戏崩溃时不自动重启")
     parser.add_argument("--quiet", action="store_true", help="只输出关键事件")
     args = parser.parse_args(argv)
-    return run(args.max_cycles, args.stall_limit, args.quiet)
+    return run(
+        args.max_cycles,
+        args.stall_limit,
+        args.quiet,
+        max_hours=args.hours,
+        restart_on_crash=not args.no_restart,
+    )
 
 
 if __name__ == "__main__":
