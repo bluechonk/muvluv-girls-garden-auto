@@ -10,20 +10,21 @@ from __future__ import annotations
 
 import time
 
-import detect
-import states
+import mlgg.vision.detect
+from mlgg.vision.detect import Frame
+import mlgg.vision.states
 
 
-def find_close_button(frame: detect.Frame) -> tuple[float, float] | None:
+def find_close_button(frame: Frame) -> tuple[float, float] | None:
     """在画面右上角找白色 X 关闭按钮，返回归一化中心坐标。
 
     实现在 states 里：classify 判弹窗要用同一个检测器，而 popup 又要用
     classify 判页面，放在这里会形成循环导入。这里只做转发。
     """
-    return states.find_close_x(frame)
+    return mlgg.vision.states.find_close_x(frame)
 
 
-def _frame_signature(frame: detect.Frame) -> int:
+def _frame_signature(frame: Frame) -> int:
     """画面指纹：抽稀采样求像素和，用来判断「点了之后画面到底变没变」。
 
     不能用「页面类型是否相同」判断——弹窗是嵌套的。实测设置菜单关闭后
@@ -51,15 +52,15 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
     两次都判 POPUP 但实际是两层不同的弹窗，按类型判重会提前放弃。
     只有画面真的没变化，才说明这次点击无效，立即停止。
     """
-    import input_core
+    import mlgg.core.input
 
     closed = 0
     last_sig: int | None = None
     for _ in range(max_rounds):
         frame = session.grab()
-        page, _ = states.classify(frame)
+        page, _ = mlgg.vision.states.classify(frame)
 
-        if page not in (states.Page.POPUP, states.Page.UNKNOWN):
+        if page not in (mlgg.vision.states.Page.POPUP, mlgg.vision.states.Page.UNKNOWN):
             return closed
 
         sig = _frame_signature(frame)
@@ -83,7 +84,7 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
         if verbose:
             print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})", flush=True)
 
-        input_core.click_norm_preserving_cursor(session.rect, btn[0], btn[1])
+        mlgg.core.input.click_norm_preserving_cursor(session.rect, btn[0], btn[1])
         time.sleep(1.2)
         closed += 1
 

@@ -16,25 +16,25 @@ import argparse
 import json
 import sys
 
-import detect
-import game_window
-import input_core
-import screen_capture
+import mlgg.vision.detect
+import mlgg.core.window
+import mlgg.core.input
+import mlgg.core.capture
 
 
-def _locate(activate: bool) -> tuple[game_window.WindowGeometry, input_core.ClientRect]:
-    game_window.set_dpi_awareness()
-    pids = game_window.find_pids(game_window.DEFAULT_EXE)
+def _locate(activate: bool) -> tuple[mlgg.core.window.WindowGeometry, mlgg.core.input.ClientRect]:
+    mlgg.core.window.set_dpi_awareness()
+    pids = mlgg.core.window.find_pids(mlgg.core.window.DEFAULT_EXE)
     if not pids:
-        raise SystemExit(f"未找到进程 {game_window.DEFAULT_EXE}，游戏未启动？")
-    windows = game_window.enum_windows(pids)
-    geo = game_window.pick_game_window(windows)
+        raise SystemExit(f"未找到进程 {mlgg.core.window.DEFAULT_EXE}，游戏未启动？")
+    windows = mlgg.core.window.enum_windows(pids)
+    geo = mlgg.core.window.pick_game_window(windows)
     if geo is None:
         raise SystemExit("未找到可见的游戏窗口。")
     if activate:
-        game_window.activate(geo.hwnd)
-        geo = game_window.get_geometry(geo.hwnd, geo.pid)
-    rect = input_core.ClientRect(
+        mlgg.core.window.activate(geo.hwnd)
+        geo = mlgg.core.window.get_geometry(geo.hwnd, geo.pid)
+    rect = mlgg.core.input.ClientRect(
         x=geo.client_origin["x"],
         y=geo.client_origin["y"],
         width=geo.client_local["width"],
@@ -70,9 +70,9 @@ def cmd_geo(args) -> int:
             )
         )
     else:
-        print(game_window.format_report(geo, "per-monitor-v2"))
+        print(mlgg.core.window.format_report(geo, "per-monitor-v2"))
         print()
-        print(f"画面比例     {rect.aspect:.4f}（设计 {input_core.DESIGN_ASPECT:.4f}）")
+        print(f"画面比例     {rect.aspect:.4f}（设计 {mlgg.core.input.DESIGN_ASPECT:.4f}）")
         if rect.needs_letterbox:
             print("警告         窗口比例偏离 16:9 较多，画面可能带黑边，需做 letterbox 修正")
     return 0
@@ -80,8 +80,8 @@ def cmd_geo(args) -> int:
 
 def cmd_shot(args) -> int:
     _, rect = _locate(args.activate)
-    rgb = screen_capture.grab_rgb(rect.x, rect.y, rect.width, rect.height)
-    screen_capture.write_png(args.out, rect.width, rect.height, rgb)
+    rgb = mlgg.core.capture.grab_rgb(rect.x, rect.y, rect.width, rect.height)
+    mlgg.core.capture.write_png(args.out, rect.width, rect.height, rgb)
     print(f"saved {args.out} {rect.width}x{rect.height} at ({rect.x},{rect.y})", flush=True)
     return 0
 
@@ -89,7 +89,7 @@ def cmd_shot(args) -> int:
 def cmd_move(args) -> int:
     _, rect = _locate(args.activate)
     sx, sy = rect.to_screen(args.nx, args.ny)
-    input_core.move_to(sx, sy)
+    mlgg.core.input.move_to(sx, sy)
     print(f"move -> ({sx}, {sy})  norm=({args.nx}, {args.ny})", flush=True)
     return 0
 
@@ -97,11 +97,11 @@ def cmd_move(args) -> int:
 def cmd_find(args) -> int:
     """检测画面中的品红按钮，输出包围盒与中心点。"""
     _, rect = _locate(args.activate)
-    frame = detect.Frame.grab(rect)
+    frame = mlgg.vision.detect.Frame.grab(rect)
     roi = None
     if args.roi:
         roi = tuple(float(v) for v in args.roi.split(","))
-    blob = detect.find_button(frame, roi, args.min_pixels)
+    blob = mlgg.vision.detect.find_button(frame, roi, args.min_pixels)
     if blob is None:
         print("未检测到按钮", file=sys.stderr)
         return 1
@@ -121,7 +121,7 @@ def cmd_find(args) -> int:
 
 def cmd_click(args) -> int:
     _, rect = _locate(args.activate)
-    sx, sy = input_core.click_norm(rect, args.nx, args.ny, args.button)
+    sx, sy = mlgg.core.input.click_norm(rect, args.nx, args.ny, args.button)
     print(f"click {args.button} -> ({sx}, {sy})  norm=({args.nx}, {args.ny})", flush=True)
     return 0
 
@@ -137,9 +137,9 @@ def cmd_selftest(args) -> int:
     failures = 0
     for nx, ny in points:
         exp_x, exp_y = rect.to_screen(nx, ny)
-        input_core.move_to(exp_x, exp_y)
-        pt = input_core.wintypes.POINT()
-        input_core.user32.GetCursorPos(input_core.ctypes.byref(pt))
+        mlgg.core.input.move_to(exp_x, exp_y)
+        pt = mlgg.core.input.wintypes.POINT()
+        mlgg.core.input.user32.GetCursorPos(mlgg.core.input.ctypes.byref(pt))
         dx, dy = pt.x - exp_x, pt.y - exp_y
         ok = abs(dx) <= 2 and abs(dy) <= 2
         failures += 0 if ok else 1

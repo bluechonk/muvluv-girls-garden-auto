@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from input_core import ClientRect  # noqa: E402
+from mlgg.core.input import ClientRect  # noqa: E402
 
 
 class ClientRectTest(unittest.TestCase):
@@ -64,21 +64,21 @@ class ClientRectTest(unittest.TestCase):
 class ShopCriterionTest(unittest.TestCase):
     def test_enabled_button_magenta(self):
         """亮品红是可购买态。"""
-        import shop
+        import mlgg.bot.shop
 
-        self.assertTrue(shop.is_enabled_button(253, 40, 151))
+        self.assertTrue(mlgg.bot.shop.is_enabled_button(253, 40, 151))
 
     def test_disabled_button_dark_red(self):
         """禁用态 (102,17,61) 不能命中，否则会去点买不了的按钮。"""
-        import shop
+        import mlgg.bot.shop
 
-        self.assertFalse(shop.is_enabled_button(102, 17, 61))
+        self.assertFalse(mlgg.bot.shop.is_enabled_button(102, 17, 61))
 
     def test_white_background_is_not_button(self):
         """白底不能命中：圣遗物页曾因按颜色扫描把背景算成 13 个按钮。"""
-        import shop
+        import mlgg.bot.shop
 
-        self.assertFalse(shop.is_enabled_button(235, 237, 239))
+        self.assertFalse(mlgg.bot.shop.is_enabled_button(235, 237, 239))
 
 
 if __name__ == "__main__":

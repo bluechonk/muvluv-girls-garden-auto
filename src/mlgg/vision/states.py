@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from detect import Frame
+from mlgg.vision.detect import Frame
 
 
 class Page(str, Enum):
@@ -73,7 +73,7 @@ def read_title(frame: Frame) -> str:
     首页没有标题但有「指挥官 RANK」。
     """
     try:
-        import ocr
+        from mlgg.vision import ocr
 
         return "".join(ocr.read_text(frame, TITLE_ROI))
     except Exception:
@@ -440,7 +440,7 @@ def classify(frame: Frame) -> tuple[Page, Features]:
         # 路线选择右下有粉色确认按钮，遗物选择没有
         guess = Page.ROUTE if f.bottom_pink > 0.15 else Page.RELIC
         try:
-            import ocr
+            from mlgg.vision import ocr
 
             if ocr.is_battle(frame):
                 return Page.BATTLE, f

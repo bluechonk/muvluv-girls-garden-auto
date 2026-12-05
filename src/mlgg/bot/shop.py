@@ -18,9 +18,10 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-import detect
-import input_core
-import states
+import mlgg.vision.detect
+from mlgg.vision.detect import Frame
+import mlgg.core.input
+import mlgg.vision.states
 
 # 左侧主 tab（归一化中心），与 shop_state.TAB_POSITIONS 保持一致
 TAB_DAILY = (0.0637, 0.3224)
@@ -48,14 +49,14 @@ INVEST_BUTTONS = [
 ]
 
 
-def invest_button_enabled(frame: detect.Frame, nx: float, ny: float) -> bool:
+def invest_button_enabled(frame: mlgg.vision.detect.Frame, nx: float, ny: float) -> bool:
     """判断圣遗物页某个「投入」按钮是否可点。
 
     判据是按钮顶部那条蓝色描边：可点时有（实测一行 190+ 个蓝色像素），
     点满或资源不足后描边消失。按钮内部底色可点与不可点都是浅灰 (235,237,239)，
     分不开，所以只能看描边。
     """
-    import states
+    import mlgg.vision.states
 
     cx, cy = int(nx * frame.width), int(ny * frame.height)
     # 按钮高度约 60px，中心到顶边约 30px；取中心上方 5~12px 这一带找描边
@@ -65,7 +66,7 @@ def invest_button_enabled(frame: detect.Frame, nx: float, ny: float) -> bool:
         for x in range(cx - 95, cx + 96):
             if 0 <= x < frame.width and 0 <= y < frame.height:
                 r, g, b = frame.pixel(x, y)
-                h, s, v = states.hsv(r, g, b)
+                h, s, v = mlgg.vision.states.hsv(r, g, b)
                 if 190 <= h <= 230 and s > 0.4 and v > 0.6:
                     blue += 1
         if blue > 60:
@@ -89,7 +90,7 @@ MULT_MAX_THRESHOLD = 300
 RESOURCE_ROI = (0.925, 0.055, 1.0, 0.115)
 
 
-def read_resource(frame: detect.Frame) -> int | None:
+def read_resource(frame: mlgg.vision.detect.Frame) -> int | None:
     """用 OCR 读右上角龙宫矿数值，读不到返回 None。
 
     为什么用 OCR 而不是数像素：这个数字是 1~3 位可变长度，颜色判据和
@@ -97,7 +98,7 @@ def read_resource(frame: detect.Frame) -> int | None:
     会被误判成已归零，导致资源还剩 1 点时提前退出探索，等于白打。
     OCR 能直接读出确切数值，实测 1 / 307 / 0 全部读准。
     """
-    import ocr
+    from mlgg.vision import ocr
 
     texts = ocr.read_text(frame, RESOURCE_ROI)
     for t in texts:
@@ -107,7 +108,7 @@ def read_resource(frame: detect.Frame) -> int | None:
     return None
 
 
-def count_resource_pixels(frame: detect.Frame) -> int:
+def count_resource_pixels(frame: mlgg.vision.detect.Frame) -> int:
     """保留给诊断用：统计资源数字区域的深色像素数。"""
     x0, y0, x1, y1 = RESOURCE_ROI
     xa, ya = int(x0 * frame.width), int(y0 * frame.height)
@@ -121,7 +122,7 @@ def count_resource_pixels(frame: detect.Frame) -> int:
     return n
 
 
-def resource_is_zero(frame: detect.Frame) -> bool:
+def resource_is_zero(frame: mlgg.vision.detect.Frame) -> bool:
     """龙宫矿是否已归零。
 
     只有 OCR 明确读出 0 才算归零。读不到数字时按未归零处理——
@@ -148,11 +149,11 @@ class Button:
     width: int
     height: int
 
-    def norm(self, rect: input_core.ClientRect) -> tuple[float, float]:
+    def norm(self, rect: mlgg.core.input.ClientRect) -> tuple[float, float]:
         return round(self.cx / (rect.width - 1), 4), round(self.cy / (rect.height - 1), 4)
 
 
-def find_buttons(frame: detect.Frame, roi=CONTENT_ROI, min_area: int = 1500, min_height: int = 40) -> list[Button]:
+def find_buttons(frame: mlgg.vision.detect.Frame, roi=CONTENT_ROI, min_area: int = 1500, min_height: int = 40) -> list[Button]:
     """扫描内容区内的亮品红按钮，按从上到下、从左到右排序。
 
     min_height 过滤掉按钮上半部分「强化」文字行被单独切出的细长块——
@@ -211,7 +212,7 @@ def find_buttons(frame: detect.Frame, roi=CONTENT_ROI, min_area: int = 1500, min
     return out
 
 
-def count_mult_text(frame: detect.Frame) -> int:
+def count_mult_text(frame: mlgg.vision.detect.Frame) -> int:
     """统计倍率框内的浅色文字像素数，用来判断当前倍率档位。
 
     三档实测：×1=141、×10=244、MAX=356。文字越长像素越多，间隔充足。
@@ -229,7 +230,7 @@ def count_mult_text(frame: detect.Frame) -> int:
     return n
 
 
-def is_max_multiplier(frame: detect.Frame) -> bool:
+def is_max_multiplier(frame: mlgg.vision.detect.Frame) -> bool:
     return count_mult_text(frame) > MULT_MAX_THRESHOLD
 
 
@@ -237,13 +238,13 @@ def is_max_multiplier(frame: detect.Frame) -> bool:
 SKIP_ROI = (0.90, 0.06, 0.97, 0.12)
 
 
-def skip_clickable(frame: detect.Frame) -> bool:
+def skip_clickable(frame: mlgg.vision.detect.Frame) -> bool:
     """SKIP 按钮当前是否可点。
 
     可点时是亮青色，实测该区域亮青像素占比 0.54~0.66；
     按钮置灰或消失时占比接近 0。判据取 0.25 留足余量。
     """
-    import states
+    import mlgg.vision.states
 
     xa, ya = int(SKIP_ROI[0] * frame.width), int(SKIP_ROI[1] * frame.height)
     xb, yb = int(SKIP_ROI[2] * frame.width), int(SKIP_ROI[3] * frame.height)
@@ -252,7 +253,7 @@ def skip_clickable(frame: detect.Frame) -> bool:
         for x in range(xa, xb, 2):
             n += 1
             r, g, b = frame.pixel(x, y)
-            h, s, v = states.hsv(r, g, b)
+            h, s, v = mlgg.vision.states.hsv(r, g, b)
             if 180 <= h <= 210 and s > 0.5 and v > 0.65:
                 hit += 1
     return n > 0 and hit / n > 0.25
@@ -364,23 +365,23 @@ class Shop:
         切过去后先确认没有「通关区域」锁定提示，有就跳过，
         避免把弹窗里的粉色装饰误当成购买按钮乱点。
         """
-        import shop_state
+        import mlgg.bot.shop_state
 
         self.switch_tab(TAB_DAILY)
         total = 0
-        for sub_key in shop_state.DAILY_SUBTAB_ORDER:
+        for sub_key in mlgg.bot.shop_state.DAILY_SUBTAB_ORDER:
             if resource_is_zero(self.s.grab()):
                 break
-            self.switch_tab(shop_state.DAILY_SUBTABS[sub_key])
+            self.switch_tab(mlgg.bot.shop_state.DAILY_SUBTABS[sub_key])
             time.sleep(1.0)
             frame = self.s.grab()
-            if shop_state._is_locked_hint(frame):
-                print(f"    每日/{shop_state.DAILY_SUBTAB_LABEL[sub_key]}: 未解锁，跳过", flush=True)
+            if mlgg.bot.shop_state._is_locked_hint(frame):
+                print(f"    每日/{mlgg.bot.shop_state.DAILY_SUBTAB_LABEL[sub_key]}: 未解锁，跳过", flush=True)
                 continue
             self.ensure_max_multiplier()
-            n = self.buy_all(max_rounds=12, label=shop_state.DAILY_SUBTAB_LABEL[sub_key])
+            n = self.buy_all(max_rounds=12, label=mlgg.bot.shop_state.DAILY_SUBTAB_LABEL[sub_key])
             if n:
-                print(f"    每日/{shop_state.DAILY_SUBTAB_LABEL[sub_key]}: {n} 次", flush=True)
+                print(f"    每日/{mlgg.bot.shop_state.DAILY_SUBTAB_LABEL[sub_key]}: {n} 次", flush=True)
             total += n
         return total
 
@@ -394,14 +395,14 @@ class Shop:
 
     def _fill_relic(self) -> int:
         """圣遗物页：三个类型 tab 各按固定坐标顺序点满。"""
-        import shop_state
+        import mlgg.bot.shop_state
 
         self.switch_tab(TAB_RELIC)
         total = 0
-        for type_key in shop_state.TYPE_TAB_ORDER:
+        for type_key in mlgg.bot.shop_state.TYPE_TAB_ORDER:
             if resource_is_zero(self.s.grab()):
                 return total
-            self.switch_tab(shop_state.TYPE_TABS[type_key])
+            self.switch_tab(mlgg.bot.shop_state.TYPE_TABS[type_key])
             time.sleep(0.7)
             self.ensure_max_multiplier()
             type_total = 0
@@ -414,25 +415,25 @@ class Shop:
                     self.click(nx, ny, settle=0.6)
                     type_total += 1
             if type_total:
-                print(f"    圣遗物/{shop_state.TYPE_TAB_LABEL[type_key]}: {type_total} 次", flush=True)
+                print(f"    圣遗物/{mlgg.bot.shop_state.TYPE_TAB_LABEL[type_key]}: {type_total} 次", flush=True)
             total += type_total
         return total
 
     def _fill_equip(self) -> int:
         """类型装备页：三个类型 tab 各依次强化。"""
-        import shop_state
+        import mlgg.bot.shop_state
 
         self.switch_tab(TAB_EQUIP)
         total = 0
-        for type_key in shop_state.TYPE_TAB_ORDER:
+        for type_key in mlgg.bot.shop_state.TYPE_TAB_ORDER:
             if resource_is_zero(self.s.grab()):
                 return total
-            self.switch_tab(shop_state.TYPE_TABS[type_key])
+            self.switch_tab(mlgg.bot.shop_state.TYPE_TABS[type_key])
             time.sleep(0.7)
             self.ensure_max_multiplier()
-            n = self.buy_all(max_rounds=30, label=f"装备/{shop_state.TYPE_TAB_LABEL[type_key]}")
+            n = self.buy_all(max_rounds=30, label=f"装备/{mlgg.bot.shop_state.TYPE_TAB_LABEL[type_key]}")
             if n:
-                print(f"    类型装备/{shop_state.TYPE_TAB_LABEL[type_key]}: {n} 次", flush=True)
+                print(f"    类型装备/{mlgg.bot.shop_state.TYPE_TAB_LABEL[type_key]}: {n} 次", flush=True)
             total += n
         return total
 
@@ -450,19 +451,19 @@ class Shop:
         停滞保护：连续两轮资源完全没变，说明所有模块都买不动了（额度耗尽等），
         此时才停止并告警，交人工处理。
         """
-        import shop_state
+        import mlgg.bot.shop_state
 
         # 状态缓存 10 分钟内复用，避免每次进调装页都跑全页 OCR
-        state = shop_state.load_cache()
+        state = mlgg.bot.shop_state.load_cache()
         if state is not None:
             age = int(time.time() - state.ts)
-            print(f"  复用 {age}s 前的状态缓存（有效期 {int(shop_state.CACHE_TTL)}s）", flush=True)
-            print(shop_state.describe(state), flush=True)
+            print(f"  复用 {age}s 前的状态缓存（有效期 {int(mlgg.bot.shop_state.CACHE_TTL)}s）", flush=True)
+            print(mlgg.bot.shop_state.describe(state), flush=True)
         else:
             print("  状态缓存过期或不存在，重新采集", flush=True)
-            state = shop_state.collect(self.s)
-            shop_state.save_cache(state)
-            print(shop_state.describe(state), flush=True)
+            state = mlgg.bot.shop_state.collect(self.s)
+            mlgg.bot.shop_state.save_cache(state)
+            print(mlgg.bot.shop_state.describe(state), flush=True)
 
         last_value = None
         stagnant = 0

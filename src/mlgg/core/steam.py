@@ -105,7 +105,7 @@ def is_running() -> bool:
     """游戏进程是否在运行。
 
     不用 tasklist + /FI 过滤：实测该过滤在进程名匹配上不可靠（进程明明在跑却返回空）。
-    改为遍历进程快照按可执行文件名精确比对，与 game_window.find_pids 同源。
+    改为遍历进程快照按可执行文件名精确比对，与 mlgg.core.window.find_pids 同源。
     """
     import ctypes
     from ctypes import wintypes

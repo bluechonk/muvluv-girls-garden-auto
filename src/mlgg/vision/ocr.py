@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-import detect
+import mlgg.vision.detect
 
 _engine = None
 
@@ -32,7 +32,7 @@ def _get_engine():
     return _engine
 
 
-def frame_to_array(frame: detect.Frame) -> np.ndarray:
+def frame_to_array(frame: mlgg.vision.detect.Frame) -> np.ndarray:
     """把 Frame 转成 OpenCV 需要的 HxWx3 数组。
 
     优先用 Frame 自带的 _rgb 缓冲区；没有时退回逐像素读取。
@@ -53,7 +53,7 @@ def frame_to_array(frame: detect.Frame) -> np.ndarray:
 
 
 def read_text(
-    frame: detect.Frame,
+    frame: mlgg.vision.detect.Frame,
     roi: tuple[float, float, float, float] | None = None,
 ) -> list[str]:
     """识别画面中的文字，返回文本行列表。
@@ -80,7 +80,7 @@ class TextBox:
 
 
 def read_items(
-    frame: detect.Frame,
+    frame: mlgg.vision.detect.Frame,
     roi: tuple[float, float, float, float] | None = None,
 ) -> list[TextBox]:
     """识别画面文字，返回带坐标的文本块。
@@ -126,7 +126,7 @@ BATTLE_TURN_ROI = (0.70, 0.0, 1.0, 0.09)
 _TURN_RE = re.compile(r"\d{1,2}\s*/\s*\d{1,2}")
 
 
-def is_battle(frame: detect.Frame) -> bool:
+def is_battle(frame: mlgg.vision.detect.Frame) -> bool:
     """用 TURN 回合数判定是否在战斗页。
 
     只认「数字/数字」这个模式：其他页面不会出现这种格式的文本，

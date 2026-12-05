@@ -17,8 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-import detect  # noqa: E402
-import states  # noqa: E402
+import mlgg.vision.detect as detect  # noqa: E402
+import mlgg.vision.states as states  # noqa: E402
 
 # 实测取色，与真实画面一致
 DARK_BLUE = (20, 30, 90)
@@ -62,18 +62,36 @@ class OcrStub:
         self.battle = battle
 
     def install(self) -> None:
-        stub = types.ModuleType("ocr")
+        """把桩装到 sys.modules 和包属性两处。
+
+        states 里用的是 `from mlgg.vision import ocr`，走的是包属性查找，
+        只改 sys.modules 不够——必须同时覆盖 mlgg.vision.ocr 属性。
+        """
+        import mlgg.vision
+
+        stub = types.ModuleType("mlgg.vision.ocr")
         stub.read_text = lambda frame, roi=None: [self.title] if self.title else []
         stub.is_battle = lambda frame: self.battle
-        sys.modules["ocr"] = stub
+        self._pkg = mlgg.vision
+        self._prev = getattr(mlgg.vision, "ocr", None)
+        sys.modules["mlgg.vision.ocr"] = stub
+        mlgg.vision.ocr = stub
+
+    def uninstall(self) -> None:
+        sys.modules.pop("mlgg.vision.ocr", None)
+        if self._prev is not None:
+            self._pkg.ocr = self._prev
+        elif hasattr(self._pkg, "ocr"):
+            delattr(self._pkg, "ocr")
 
 
 def classify_with(frame: detect.Frame, title: str = "", battle: bool = False):
-    OcrStub(title, battle).install()
+    stub = OcrStub(title, battle)
+    stub.install()
     try:
         return states.classify(frame)
     finally:
-        sys.modules.pop("ocr", None)
+        stub.uninstall()
 
 
 class ClassifyTest(unittest.TestCase):

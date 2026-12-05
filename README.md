@@ -8,6 +8,7 @@
 退出 → 再来一轮，全自动。
 
 完整技术路线、实测环境、坐标体系与判据表见 [docs/README.md](docs/README.md)。
+代码分层与目录职责见 [docs/architecture.md](docs/architecture.md)。
 
 ## 特点
 
@@ -30,22 +31,22 @@ uv sync
 
 ```bash
 # 查看游戏窗口几何
-uv run --no-project python src/mlgg.py geo --activate
+uv run mlgg geo --activate
 
 # 验证坐标链路（只移动不点击，无副作用）
-uv run --no-project python src/mlgg.py selftest --activate
+uv run mlgg selftest --activate
 
 # 按客户区截图
-uv run --no-project python src/mlgg.py shot --out .tmp/shot.png --activate
+uv run mlgg shot --out .tmp/shot.png --activate
 
 # 归一化坐标点击
-uv run --no-project python src/mlgg.py click 0.895 0.848 --activate
+uv run mlgg click 0.895 0.848 --activate
 ```
 
 ## 图形界面
 
 ```bash
-uv run --no-project python src/gui/app.py
+uv run python -m mlgg.gui.app
 ```
 
 三栏控制台：左侧调轮次与时长、开关崩溃重启；中间是游戏画面实时预览和当前页面；
@@ -63,10 +64,10 @@ uv run --no-project python src/gui/app.py
 
 ```bash
 # 跑 50 轮
-uv run --no-project python src/auto_loop.py --max-cycles 50
+uv run python -m mlgg.bot.loop --max-cycles 50
 
 # 按时间跑 1 小时
-uv run --no-project python src/auto_loop.py --hours 1 --max-cycles 10000
+uv run python -m mlgg.bot.loop --hours 1 --max-cycles 10000
 ```
 
 | 参数 | 说明 |
@@ -94,7 +95,7 @@ uv run --no-project python src/auto_loop.py --hours 1 --max-cycles 10000
 ## 测试
 
 ```bash
-uv run --no-project python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 ```
 
 `tests/test_geometry.py` 覆盖坐标换算与购买判据。

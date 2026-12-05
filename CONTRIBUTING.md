@@ -46,7 +46,7 @@
 ## 测试
 
 ```bash
-uv run --no-project python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 ```
 
 CI 会跑同一套。两份测试文件的分工：

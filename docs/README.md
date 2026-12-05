@@ -58,7 +58,7 @@
 | 客户区像素 (cx, cy) | nx * (width - 1) | 画面内定位 |
 | 屏幕像素 (sx, sy) | 客户区原点 + 客户区像素 | SendInput 只认这一层 |
 
-换算公式见 `src/input_core.py` 的 `ClientRect`。
+换算公式见 `mlgg/core/input.py` 的 `ClientRect`。
 
 注意事项：
 
@@ -72,35 +72,35 @@
 cd muvluv-girls-garden-auto
 
 # 查看窗口几何
-uv run --no-project python src/mlgg.py geo --activate
+uv run mlgg geo --activate
 
 # 验证坐标链路（只移动不点击，无副作用）
-uv run --no-project python src/mlgg.py selftest --activate
+uv run mlgg selftest --activate
 
 # 按客户区截图
-uv run --no-project python src/mlgg.py shot --out .tmp/shot.png --activate
+uv run mlgg shot --out .tmp/shot.png --activate
 
 # 归一化坐标点击
-uv run --no-project python src/mlgg.py click 0.895 0.848 --activate
+uv run mlgg click 0.895 0.848 --activate
 ```
 
 ## 文件
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/game_window.py` | 进程枚举、窗口枚举、几何计算、置前 |
-| `src/input_core.py` | 坐标换算、鼠标注入、用户活动避让 |
-| `src/screen_capture.py` | GDI/PrintWindow 截图、PNG 编码（零依赖） |
-| `src/detect.py` | 画面取色、颜色连通域分割 |
-| `src/states.py` | 页面状态识别 |
-| `src/ocr.py` | 文字识别，战斗页判定 |
-| `src/steam.py` | Steam 路径定位与游戏启动 |
-| `src/boot.py` | 启动推进到主页 |
-| `src/shop.py` | 调装页购买、花光龙宫矿 |
-| `src/auto_loop.py` | 自动探索循环主控 |
-| `src/gui/app.py` | PyQt6 控制台：三栏布局、循环线程、预览 |
-| `src/gui/theme.py` | 界面配色与全局样式表 |
-| `src/mlgg.py` | 命令行入口 |
+| `src/mlgg/core/window.py` | 进程枚举、窗口枚举、几何计算、置前 |
+| `src/mlgg/core/input.py` | 坐标换算、鼠标注入、用户活动避让 |
+| `src/mlgg/core/capture.py` | GDI/PrintWindow 截图、PNG 编码（零依赖） |
+| `src/mlgg/vision/detect.py` | 画面取色、颜色连通域分割 |
+| `src/mlgg/vision/states.py` | 页面状态识别 |
+| `src/mlgg/vision/ocr.py` | 文字识别，战斗页判定 |
+| `src/mlgg/core/steam.py` | Steam 路径定位与游戏启动 |
+| `src/mlgg/bot/boot.py` | 启动推进到主页 |
+| `src/mlgg/bot/shop.py` | 调装页购买、花光龙宫矿 |
+| `src/mlgg/bot/loop.py` | 自动探索循环主控 |
+| `src/mlgg/gui/app.py` | PyQt6 控制台：三栏布局、循环线程、预览 |
+| `src/mlgg/gui/theme.py` | 界面配色与全局样式表 |
+| `src/mlgg/cli.py` | 命令行入口 |
 | `config/anchors.json` | 全部点位与调装页配置 |
 
 ## 依赖
@@ -114,7 +114,7 @@ uv sync
 
 ## 启动
 
-`src/steam.py` 负责定位，`src/boot.py` 负责启动并推进到主页。
+`mlgg/core/steam.py` 负责定位，`mlgg/bot/boot.py` 负责启动并推进到主页。
 
 路径解析链路（不写死任何路径）：
 
@@ -281,7 +281,7 @@ uv sync
 ## 自动循环
 
 ```bash
-uv run --no-project python src/auto_loop.py --max-cycles 30
+uv run python -m mlgg.bot.loop --max-cycles 30
 ```
 
 流程：识别页面 → 执行对应动作 → 等待页面变化 → 循环。

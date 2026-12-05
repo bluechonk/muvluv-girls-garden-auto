@@ -12,10 +12,6 @@ from __future__ import annotations
 
 import sys
 import time
-from pathlib import Path
-
-# 让 gui 包能 import 到同级的 auto_loop / states 等模块
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PyQt6.QtCore import QObject, QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPixmap
@@ -37,35 +33,36 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-import auto_loop
-import detect
-import game_window
-import states
-import steam
-from gui import theme
+import mlgg.bot.loop
+import mlgg.vision.detect
+import mlgg.core.window
+import mlgg.vision.states
+from mlgg.vision.states import Page
+import mlgg.core.steam
+from mlgg.gui import theme
 
 
 PAGE_LABEL = {
-    states.Page.BATTLE: "战斗",
-    states.Page.RELIC: "遗物选择",
-    states.Page.ROUTE: "路线选择",
-    states.Page.VICTORY: "结算",
-    states.Page.HOME: "游戏首页",
-    states.Page.STAGE_MENU: "关卡菜单",
-    states.Page.MAZE_HOME: "迷宫探索",
-    states.Page.STAGE_PREP: "关卡准备",
-    states.Page.SHOP: "调装",
-    states.Page.SUPPORT: "召唤外援",
-    states.Page.EVENT: "随机事件",
-    states.Page.MID_SHOP: "中途商店",
-    states.Page.POPUP: "弹窗",
-    states.Page.LOADING: "加载中",
-    states.Page.UNKNOWN: "未知页面",
+    Page.BATTLE: "战斗",
+    Page.RELIC: "遗物选择",
+    Page.ROUTE: "路线选择",
+    Page.VICTORY: "结算",
+    Page.HOME: "游戏首页",
+    Page.STAGE_MENU: "关卡菜单",
+    Page.MAZE_HOME: "迷宫探索",
+    Page.STAGE_PREP: "关卡准备",
+    Page.SHOP: "调装",
+    Page.SUPPORT: "召唤外援",
+    Page.EVENT: "随机事件",
+    Page.MID_SHOP: "中途商店",
+    Page.POPUP: "弹窗",
+    Page.LOADING: "加载中",
+    Page.UNKNOWN: "未知页面",
 }
 
 
 class LoopWorker(QObject):
-    """在子线程里跑 auto_loop.run，把事件转成信号发回主线程。
+    """在子线程里跑 mlgg.bot.loop.run，把事件转成信号发回主线程。
 
     信号是跨线程安全的：Qt 会把 emit 排队到接收方所在线程的事件循环，
     所以界面控件只会在主线程被碰。
@@ -78,8 +75,8 @@ class LoopWorker(QObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self.controller = auto_loop.LoopController()
-        self.stats = auto_loop.LoopStats()
+        self.controller = mlgg.bot.loop.LoopController()
+        self.stats = mlgg.bot.loop.LoopStats()
         self._params: dict = {}
 
     def configure(self, **params) -> None:
@@ -96,7 +93,7 @@ class LoopWorker(QObject):
                 self.shop_progress.emit(payload)
 
         try:
-            code = auto_loop.run(
+            code = mlgg.bot.loop.run(
                 stats=self.stats,
                 on_event=on_event,
                 controller=self.controller,
@@ -135,7 +132,7 @@ class PreviewWidget(QLabel):
         self._pix: QPixmap | None = None
         self.setText("等待连接游戏窗口")
 
-    def show_frame(self, frame: detect.Frame) -> None:
+    def show_frame(self, frame: mlgg.vision.detect.Frame) -> None:
         rgb = getattr(frame, "_rgb", None)
         if rgb is None:
             return
@@ -521,7 +518,7 @@ class MainWindow(QMainWindow):
             self._start_run()
 
     def _start_run(self) -> None:
-        if not steam.is_running():
+        if not mlgg.core.steam.is_running():
             self._append_log("游戏未启动，请先启动游戏", "warn")
             return
 
@@ -592,7 +589,7 @@ class MainWindow(QMainWindow):
 
     # ---------- 事件处理 ----------
 
-    def _on_page(self, page: states.Page, feat: states.Features) -> None:
+    def _on_page(self, page: mlgg.vision.states.Page, feat: mlgg.vision.states.Features) -> None:
         self.page_chip.setText(PAGE_LABEL.get(page, page.value))
         self._set_meta(self.meta_cycle, "轮次", str(self._worker.stats.cycles if self._worker else 0))
         if self._worker is not None:
@@ -698,11 +695,11 @@ class MainWindow(QMainWindow):
             if not self._preview_hwnd or self._preview_rect is None:
                 if not self._resolve_preview_target():
                     return
-            elif not game_window.user32.IsWindow(self._preview_hwnd):
+            elif not mlgg.core.window.user32.IsWindow(self._preview_hwnd):
                 if not self._resolve_preview_target():
                     return
 
-            frame = detect.Frame.grab_window(
+            frame = mlgg.vision.detect.Frame.grab_window(
                 self._preview_rect, self._preview_hwnd, self._preview_offset
             )
             self.preview.show_frame(frame)
@@ -711,14 +708,14 @@ class MainWindow(QMainWindow):
 
     def _resolve_preview_target(self) -> bool:
         """定位游戏窗口并缓存客户区几何，成功返回 True。"""
-        import input_core
+        import mlgg.core.input
 
         try:
-            pids = game_window.find_pids(game_window.DEFAULT_EXE)
+            pids = mlgg.core.window.find_pids(mlgg.core.window.DEFAULT_EXE)
             if not pids:
                 self.preview.show_hint("未检测到游戏窗口")
                 return False
-            geo = game_window.pick_game_window(game_window.enum_windows(pids))
+            geo = mlgg.core.window.pick_game_window(mlgg.core.window.enum_windows(pids))
             if geo is None:
                 self.preview.show_hint("未找到可见的游戏窗口")
                 return False
@@ -727,7 +724,7 @@ class MainWindow(QMainWindow):
             return False
 
         self._preview_hwnd = geo.hwnd
-        self._preview_rect = input_core.ClientRect(
+        self._preview_rect = mlgg.core.input.ClientRect(
             geo.client_origin["x"],
             geo.client_origin["y"],
             geo.client_local["width"],
@@ -740,15 +737,15 @@ class MainWindow(QMainWindow):
         return True
 
     def _refresh_game_status(self) -> None:
-        running = steam.is_running()
+        running = mlgg.core.steam.is_running()
         self.conn_dot.setStyleSheet(
             f"color: {self._palette.green if running else self._palette.red};"
         )
         self.conn_text.setText("已连接" if running else "未连接")
         if running:
             try:
-                pids = game_window.find_pids(game_window.DEFAULT_EXE)
-                geo = game_window.pick_game_window(game_window.enum_windows(pids))
+                pids = mlgg.core.window.find_pids(mlgg.core.window.DEFAULT_EXE)
+                geo = mlgg.core.window.pick_game_window(mlgg.core.window.enum_windows(pids))
                 if geo is not None:
                     self.kv_pid.setText(f"PID    {geo.pid}")
                     self.kv_process.setText("进程    运行中")
@@ -781,7 +778,7 @@ class MainWindow(QMainWindow):
 
 
 def main(argv: list[str] | None = None) -> int:
-    game_window.set_dpi_awareness()
+    mlgg.core.window.set_dpi_awareness()
     app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("少女庭园 自动化")
     font = QFont("Microsoft YaHei UI", 9)
