@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+import mlgg.bot.floor_plan
 import mlgg.bot.loop
 import mlgg.vision.detect
 import mlgg.core.window
@@ -349,6 +350,32 @@ class MainWindow(QMainWindow):
         self.chk_restart.setChecked(True)
         lay.addWidget(self.chk_restart)
 
+        # 层数
+        lay.addWidget(self._group_title("层数"))
+        self.chk_floor = QCheckBox("指定层数")
+        self.chk_floor.toggled.connect(self._on_floor_toggle)
+        lay.addWidget(self.chk_floor)
+
+        self.floor_row = QWidget()
+        floor_lay = QHBoxLayout(self.floor_row)
+        floor_lay.setContentsMargins(0, 0, 0, 0)
+        floor_lay.setSpacing(6)
+        self.spin_floor_start = QSpinBox()
+        self.spin_floor_start.setRange(1, 999)
+        self.spin_floor_start.setValue(1)
+        self.lbl_floor_to = QLabel("→")
+        self.spin_floor_end = QSpinBox()
+        self.spin_floor_end.setRange(1, 999)
+        self.spin_floor_end.setValue(1)
+        floor_lay.addWidget(self.spin_floor_start)
+        floor_lay.addWidget(self.lbl_floor_to)
+        floor_lay.addWidget(self.spin_floor_end)
+        lay.addWidget(self.floor_row)
+        self.lbl_floor_hint = self._field_label("起止相同即只打该层；不同则逐层推进，到顶回到起点")
+        self.lbl_floor_hint.setWordWrap(True)
+        lay.addWidget(self.lbl_floor_hint)
+        self._on_floor_toggle(False)
+
         # 安全
         lay.addWidget(self._group_title("安全"))
         for text in ("不抢鼠标 · 光标还原", "用户活动避让 · 最长 8s", "后台截图 · PrintWindow"):
@@ -646,6 +673,7 @@ class MainWindow(QMainWindow):
             quiet=False,
             max_hours=self.spin_hours.value(),
             restart_on_crash=self.chk_restart.isChecked(),
+            plan=self._build_floor_plan(),
         )
         thread = QThread(self)
         worker.moveToThread(thread)
@@ -722,6 +750,24 @@ class MainWindow(QMainWindow):
         led.save()
         self.ledger_label.setText("已标记买不动    0 项")
         self._append_log("已重置购买标签，下次进调装页会重新试探所有位", "act")
+
+    def _on_floor_toggle(self, enabled: bool) -> None:
+        """层数控件随勾选启用；未勾选时打游戏当前显示的层。"""
+        self.floor_row.setEnabled(enabled)
+        self.lbl_floor_hint.setEnabled(enabled)
+
+    def _build_floor_plan(self):
+        """按界面上的层数设置构造 FloorPlan，未勾选返回 None。"""
+        if not self.chk_floor.isChecked():
+            return None
+        start = self.spin_floor_start.value()
+        end = self.spin_floor_end.value()
+        plan = mlgg.bot.floor_plan.FloorPlan.range_(start, end)
+        err = plan.validate()
+        if err:
+            self._append_log(f"层数设置无效：{err}", "warn")
+            return None
+        return plan
 
     def _on_shop(self, shop_obj: object) -> None:
         progress = getattr(shop_obj, "progress", None)

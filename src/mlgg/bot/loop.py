@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 import mlgg.bot.boot
+import mlgg.bot.floor_plan
+import mlgg.bot.maze
 import mlgg.vision.detect
 from mlgg.vision.detect import Frame
 import mlgg.core.window
@@ -256,6 +258,9 @@ class Session:
         self.hwnd = 0
         # 因游戏不在前台而暂停：主循环据此区分「用户切走了」和「真的卡死」
         self.waiting_foreground = False
+        # 当前这一局实际要打的层数。None 表示不干预，打游戏显示的层。
+        # 每局结束按 FloorPlan 推进到下一层。
+        self.floor_target: int | None = None
         self.rect: mlgg.core.input.ClientRect | None = None
         # 客户区相对窗口左上角的偏移，PrintWindow 裁切时用
         self.offset = (0, 0)
@@ -484,6 +489,7 @@ def run(
     stats: LoopStats | None = None,
     on_event: EventFn | None = None,
     controller: LoopController | None = None,
+    plan: mlgg.bot.floor_plan.FloorPlan | None = None,
 ) -> int:
     """自动探索主循环。
 
@@ -522,6 +528,7 @@ def run(
             emit=emit,
             log=log,
             controller=controller,
+            plan=plan,
         )
 
 
@@ -536,8 +543,12 @@ def _run_impl(
     emit: EventFn,
     log: Callable[[str], None],
     controller: LoopController | None,
+    plan: mlgg.bot.floor_plan.FloorPlan | None = None,
 ) -> int:
     sess = Session()
+    # 层数计划：第一局从区间起点开始
+    if plan is not None and plan.active:
+        sess.floor_target = plan.start
     # 让等待前台能被停止指令打断
     if controller is not None:
         sess.should_stop = controller.should_stop
@@ -652,7 +663,7 @@ def _run_impl(
             same_count += 1
 
         try:
-            action_result = _handle_page(sess, page, quiet, on_event=emit)
+            action_result = _handle_page(sess, page, quiet, on_event=emit, plan=plan)
         except Exception as exc:  # noqa: BLE001
             errors += 1
             st.errors = errors
@@ -762,11 +773,32 @@ def _run_impl(
     return 0
 
 
+def _advance_floor(
+    sess: Session,
+    plan: mlgg.bot.floor_plan.FloorPlan | None,
+    quiet: bool,
+) -> None:
+    """一局探索结束后，按计划把下一局的目标层数推进一格。
+
+    区间内逐层 +1，到终点回到起点；单层模式保持不变。
+    没有计划时什么也不做，打游戏自己记住的层。
+    """
+    if plan is None or not plan.active:
+        return
+    if sess.floor_target is None:
+        return
+    nxt = plan.next_after(sess.floor_target)
+    if nxt != sess.floor_target and not quiet:
+        print(f"  next run floor: {nxt}", flush=True)
+    sess.floor_target = nxt
+
+
 def _handle_page(
     sess: Session,
     page: mlgg.vision.states.Page,
     quiet: bool,
     on_event: EventFn | None = None,
+    plan: mlgg.bot.floor_plan.FloorPlan | None = None,
 ) -> str:
     """处理单个页面，返回动作结果标记。
 
@@ -913,6 +945,7 @@ def _handle_page(
                 flush=True,
             )
             sess.click_and_wait(mlgg.bot.shop.FINISH_BTN, page)
+            _advance_floor(sess, plan, quiet)
             return "exhausted"
 
         print("  ore drained, click done to exit", flush=True)
@@ -925,6 +958,7 @@ def _handle_page(
             sess.click_norm(*CONFIRM_OK)
             time.sleep(2.0)
         sess.wait_page_change(page)
+        _advance_floor(sess, plan, quiet)
         return "acted"
     if page == mlgg.vision.states.Page.HOME:
         if not quiet:
@@ -937,6 +971,24 @@ def _handle_page(
         sess.click_and_wait(STAGE_MAZE_ENTRY, page)
         return "acted"
     if page == mlgg.vision.states.Page.MAZE_HOME:
+        # 用户指定了层数计划时，先把「探索开始区域」切到目标层再进。
+        # 切层失败（超出解锁范围等）就按当前显示的层打，不阻断流程。
+        if plan is not None and plan.active and plan.start is not None:
+            target = sess.floor_target if sess.floor_target is not None else plan.start
+            current = mlgg.bot.maze.read_floor(sess.grab())
+            if current != target:
+                if not quiet:
+                    print(f"  -> switch floor {current} -> {target}", flush=True)
+                if not mlgg.bot.maze.select_floor(sess, target):
+                    print(
+                        f"  !! cannot switch to floor {target}, using {current}",
+                        flush=True,
+                    )
+                    sess.floor_target = current
+                else:
+                    sess.floor_target = target
+            else:
+                sess.floor_target = target
         if not quiet:
             print("  -> explore prep")
         sess.click_and_wait(EXPLORE_PREPARE, page)
@@ -960,13 +1012,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hours", type=float, default=0.0, help="按时间运行的小时数，0 表示只按轮次")
     parser.add_argument("--no-restart", action="store_true", help="游戏崩溃时不自动重启")
     parser.add_argument("--quiet", action="store_true", help="只输出关键事件")
+    parser.add_argument("--floor", type=int, default=None, help="只打指定层")
+    parser.add_argument(
+        "--floor-range",
+        type=int,
+        nargs=2,
+        metavar=("START", "END"),
+        default=None,
+        help="从 START 层打到 END 层，到顶后回到 START 循环",
+    )
     args = parser.parse_args(argv)
+
+    plan = None
+    if args.floor is not None:
+        plan = mlgg.bot.floor_plan.FloorPlan.single(args.floor)
+    elif args.floor_range is not None:
+        plan = mlgg.bot.floor_plan.FloorPlan.range_(*args.floor_range)
+    if plan is not None:
+        err = plan.validate()
+        if err:
+            parser.error(err)
+
     return run(
         args.max_cycles,
         args.stall_limit,
         args.quiet,
         max_hours=args.hours,
         restart_on_crash=not args.no_restart,
+        plan=plan,
     )
 
 

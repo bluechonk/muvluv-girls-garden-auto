@@ -97,11 +97,25 @@ uv run mlgg click 0.895 0.848 --activate
 | `src/mlgg/core/steam.py` | Steam 路径定位与游戏启动 |
 | `src/mlgg/bot/boot.py` | 启动推进到主页 |
 | `src/mlgg/bot/shop.py` | 调装页购买、花光龙宫矿 |
+| `src/mlgg/bot/ledger.py` | 购买位打标与过期 |
+| `src/mlgg/bot/maze.py` | 迷宫层数读取与切换 |
+| `src/mlgg/bot/floor_plan.py` | 单层 / 区间层数计划 |
 | `src/mlgg/bot/loop.py` | 自动探索循环主控 |
 | `src/mlgg/gui/app.py` | PyQt6 控制台：三栏布局、循环线程、预览 |
 | `src/mlgg/gui/theme.py` | 界面配色与全局样式表 |
 | `src/mlgg/cli.py` | 命令行入口 |
 | `config/anchors.json` | 全部点位与调装页配置 |
+
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [architecture.md](architecture.md) | 分层与模块职责 |
+| [page-fingerprints.md](page-fingerprints.md) | 各页识别特征与 OCR 噪声 |
+| [purchase-strategy.md](purchase-strategy.md) | 按位打标、TTL、三种结局 |
+| [floor-selection.md](floor-selection.md) | 指定层与区间循环 |
+| [maze-issues.md](maze-issues.md) | 实机问题记录 B1~B32 |
+| [long-run-log.md](long-run-log.md) | 长跑验证记录 |
 
 ## 依赖
 
