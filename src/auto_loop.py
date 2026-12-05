@@ -42,6 +42,8 @@ STAGE_MAZE_ENTRY = (0.891, 0.310)
 POPUP_CLOSE = (0.963, 0.055)
 # 「确定要结束吗」类确认弹窗的 OK 按钮
 CONFIRM_OK = (0.576, 0.765)
+# 同类弹窗的「取消」按钮（左半边），资源未花完时点它回到调装页
+CONFIRM_CANCEL = (0.408, 0.765)
 # 战斗页右上角 SKIP 按钮。战斗全自动十余秒结束，点了能立刻跳到结算，
 # 所以一检测到战斗就要点，不能等。
 BATTLE_SKIP = (0.934, 0.0915)
@@ -227,6 +229,14 @@ def run(max_cycles: int, stall_limit: int, quiet: bool) -> int:
                 sess.hwnd, sess.rect, sess.offset = boot.boot_until_home()
                 last_page = None
                 same_count = 0
+                continue
+            # 「龙宫矿还有剩余，确定要结束吗？」：资源没花完绝不能点 OK，
+            # 点了资源就被回收，等于白打。先点「取消」回到调装页继续花。
+            ore = shop.read_resource(frame)
+            if ore is not None and ore > 0 and popup.find_close_button(frame) is None:
+                print(f"  -> 资源还剩 {ore}，点「取消」回到调装页继续花", flush=True)
+                sess.click_norm(*CONFIRM_CANCEL)
+                time.sleep(1.5)
                 continue
             # 各类弹窗的关闭按钮位置不固定，用视觉检测找右上角的白色 X
             btn = popup.find_close_button(frame)

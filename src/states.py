@@ -136,6 +136,8 @@ class Features:
     left_band: int
     title_bar: float
     nav_bar: float
+    dialog_bar: float
+    dialog_btn: float
 
 
 def left_band_count(frame: Frame) -> int:
@@ -177,6 +179,11 @@ def features(frame: Frame) -> Features:
         # 两者都明显非零；加载过场插画是整屏立绘，这两个区域几乎没有白。
         title_bar=ratio(frame, 0.02, 0.005, 0.30, 0.09, _is_white, 2),
         nav_bar=ratio(frame, 0.25, 0.90, 0.98, 1.0, _is_white, 2),
+        # 「确认」类弹窗：顶部蓝色标题条 + 底部粉色主按钮。
+        # 这类弹窗盖住底层页面后没有标题栏和导航栏，会被误判成加载插画，
+        # 导致循环只等待不处理，实测卡了 15 次轮询。
+        dialog_bar=ratio(frame, 0.24, 0.19, 0.76, 0.28, _is_ui_blue, 2),
+        dialog_btn=ratio(frame, 0.52, 0.74, 0.68, 0.80, _is_pink, 2),
     )
 
 
@@ -191,6 +198,12 @@ def classify(frame: Frame) -> tuple[Page, Features]:
     # 整屏几乎全白：加载过场，或窗口被白色界面遮挡。必须单独判，否则会误判成探索页
     if f.full_white > 0.85:
         return Page.LOADING, f
+
+    # 「确认」类弹窗：顶部蓝条 + 底部粉色主按钮。
+    # 必须排在加载插画判断之前——这类弹窗盖住底层页面后没有标题栏和导航栏，
+    # 会被加载插画判据吃掉，导致循环只等待不处理（实测卡住 15 次轮询）。
+    if f.dialog_bar > 0.5 and f.dialog_btn > 0.3:
+        return Page.POPUP, f
 
     # 加载过场插画：整屏角色立绘，没有 UI 框架。
     # 这类画面中央白度可能很高（浅色立绘），会被误判成弹窗，
