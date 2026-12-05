@@ -363,12 +363,12 @@ def main(argv: list[str] | None = None) -> int:
 
     pids = find_pids(args.exe)
     if not pids:
-        print(f"未找到进程 {args.exe}，游戏可能未启动。", file=sys.stderr)
+        print(f"process {args.exe} not found, game may not be running.", file=sys.stderr)
         return 1
 
     windows = enum_windows(pids)
     if not windows:
-        print(f"进程 {pids} 存在但没有顶层窗口。", file=sys.stderr)
+        print(f"process {pids} exists but no top-level window.", file=sys.stderr)
         return 1
 
     if args.all:
@@ -380,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         geo = pick_game_window(windows)
         if geo is None:
-            print("未找到可见的游戏窗口。", file=sys.stderr)
+            print("no visible game window found.", file=sys.stderr)
             return 1
         if args.activate:
             activate(geo.hwnd)

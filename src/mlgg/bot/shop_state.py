@@ -355,7 +355,7 @@ def collect(session) -> ShopState:
         # 未解锁的子 tab（磁盘/单元需通关区域 100 层）点了会弹「通关区域 X 后解锁」，
         # 内容不切换。识别到提示就跳过，避免把同一份内容重复记多次。
         if _is_locked_hint(frame):
-            print(f"    子 tab {label} 未解锁，跳过", flush=True)
+            print(f"    sub tab {label} locked, skip", flush=True)
             continue
         sub = read_module(frame, sub_key, label)
         for it in sub.items:

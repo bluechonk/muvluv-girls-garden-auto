@@ -352,24 +352,24 @@ class Session:
         if self.is_foreground():
             # 从等待中恢复时才打这行，避免用户切回来时看到一堆重复日志
             if self.waiting_foreground:
-                print("  游戏已回到前台，继续", flush=True)
+                print("  game back to foreground, continuing", flush=True)
             self.waiting_foreground = False
             return True
         if not self.waiting_foreground:
-            print("  游戏不在前台，暂停点击等待切回（不会主动抢焦点）", flush=True)
+            print("  game not foreground, pause clicking, no focus steal", flush=True)
         self.waiting_foreground = True
         deadline = time.time() + timeout
         while time.time() < deadline:
             # 收到停止指令就立刻结束等待，否则最长要干等 120 秒
             if self.should_stop is not None and self.should_stop():
-                print("  等待前台期间收到停止指令", flush=True)
+                print("  stop requested while waiting foreground", flush=True)
                 self.waiting_foreground = True
                 return False
             if self.ensure_alive() and self.is_foreground():
-                print("  游戏已回到前台，继续", flush=True)
+                print("  game back to foreground, continuing", flush=True)
                 return True
             time.sleep(0.5)
-        print(f"  等待前台超时（{timeout:.0f}s），放弃本轮", flush=True)
+        print(f"  foreground wait timeout ({timeout:.0f}s), skip round", flush=True)
         self.waiting_foreground = True
         return False
 
@@ -382,7 +382,7 @@ class Session:
         """
         # 用户在用鼠标时先让行，避免抢用户的输入
         if self.guard is not None and not self.guard.wait_until_idle(timeout=8.0):
-            print("  用户持续操作鼠标，跳过本次点击", flush=True)
+            print("  user active on mouse, skip this click", flush=True)
             return False
         if not self.wait_foreground():
             return False
@@ -413,7 +413,7 @@ class Session:
             return None
         # 第一次没反应通常是窗口刚被别的东西抢走，再补一次。
         # 借与还由 click_norm 负责，这里不再碰焦点。
-        print("  点击未生效，重试一次", flush=True)
+        print("  click ineffective, retry once", flush=True)
         time.sleep(0.3)
         self.click_norm(*pos)
         return self.wait_page_change(page, timeout)
@@ -450,7 +450,7 @@ class Session:
             page, _ = self.snapshot()
             if page != current:
                 if label:
-                    print(f"    [{label}] 候选点 {i + 1}/{len(points)} 生效", flush=True)
+                    print(f"    [{label}] candidate {i + 1}/{len(points)} worked", flush=True)
                 return True
         return False
 
@@ -558,18 +558,18 @@ def _run_impl(
     # 进游戏后可能挂着公告、签到、活动提示等各种弹窗，先把它们全关掉，
     # 否则后续识别和点击都会被遮挡层干扰。
     if not quiet:
-        print("清理启动弹窗...")
+        print("cleaning startup popups...")
     try:
         closed = mlgg.bot.popup.dismiss_all(sess, verbose=not quiet)
         if not quiet:
-            print(f"  关闭 {closed} 个弹窗")
+            print(f"  closed {closed} popups")
     except Exception as exc:  # noqa: BLE001 - 启动清理失败不应阻断主循环
-        print(f"  启动弹窗清理异常（忽略继续）：{exc}", flush=True)
+        print(f"  popup cleanup error (ignoring): {exc}", flush=True)
 
     if not quiet:
-        print(f"窗口客户区 {sess.rect.width}x{sess.rect.height} @ ({sess.rect.x},{sess.rect.y})")
+        print(f"window client {sess.rect.width}x{sess.rect.height} @ ({sess.rect.x},{sess.rect.y})")
         if deadline:
-            print(f"计划运行 {max_hours} 小时，轮次上限 {max_cycles}")
+            print(f"plan {max_hours}h, cycle cap {max_cycles}")
 
     while cycles < max_cycles:
         if controller is not None and controller.should_stop():
@@ -787,14 +787,14 @@ def _handle_page(
             time.sleep(0.8)
         else:
             if not quiet:
-                print("  .. SKIP 不可点，等战斗结束")
+                print("  .. SKIP unavailable, wait battle end")
             time.sleep(1.2)
         return "wait"
 
     # 加载过场或被遮挡时只等待，不动作
     if page == mlgg.vision.states.Page.LOADING:
         if not quiet:
-            print("  .. 加载中或被遮挡，等待")
+            print("  .. loading or occluded, waiting")
         time.sleep(0.8)
         return "wait"
 
@@ -803,7 +803,7 @@ def _handle_page(
         frame = sess.grab()
         if mlgg.bot.boot.has_relogin_button(frame):
             # 「由于日期变更，需要重新登录」：点返回标题，然后重走启动流程
-            print("  -> 检测到重新登录弹窗，返回标题并重新登录", flush=True)
+            print("  -> sign-in-again dialog, back to title and relogin", flush=True)
             sess.click_norm(*mlgg.bot.boot.RELOGIN_BTN)
             time.sleep(3.0)
             sess.hwnd, sess.rect, sess.offset = mlgg.bot.boot.boot_until_home()
@@ -812,7 +812,7 @@ def _handle_page(
         # 点了资源就被回收，等于白打。先点「取消」回到调装页继续花。
         ore = mlgg.bot.shop.read_resource(frame)
         if ore is not None and ore > 0 and mlgg.bot.popup.find_close_button(frame) is None:
-            print(f"  -> 资源还剩 {ore}，点「取消」回到调装页继续花", flush=True)
+            print(f"  -> ore left {ore}, click cancel back to shop", flush=True)
             sess.click_norm(*CONFIRM_CANCEL)
             time.sleep(1.5)
             return "acted"
@@ -824,14 +824,14 @@ def _handle_page(
             # 回到主界面又点齿轮，实测来回 13 轮以上。
             # 找不到 X 说明这一页大概根本不是弹窗，而是被误判的正常页面。
             if mlgg.bot.boot.has_bottom_nav(frame):
-                print("  -> 判为弹窗但找不到 X，按正常页面点首页", flush=True)
+                print("  -> popup without X, click home as normal page", flush=True)
                 sess.click_and_wait(mlgg.bot.boot.TAB_HOME, page)
                 return "acted"
-            print("  -> 判为弹窗但找不到 X，本轮不动作等待重判", flush=True)
+            print("  -> popup without X, wait reclassify", flush=True)
             time.sleep(1.0)
             return "wait"
         if not quiet:
-            print(f"  -> 关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+            print(f"  -> close popup @ ({btn[0]:.3f}, {btn[1]:.3f})")
         sess.click_norm(*btn)
         time.sleep(1.2)
         return "acted"
@@ -840,13 +840,13 @@ def _handle_page(
     # 但必须把流程推下去，否则会一直停在战败页反复判同一页。
     if page == mlgg.vision.states.Page.DEFEAT:
         if not quiet:
-            print("  -> 战败，点下一步回大厅")
+            print("  -> defeated, next back to lobby")
         sess.click_and_wait(NEXT_STEP, page)
         return "acted"
 
     if page == mlgg.vision.states.Page.RELIC:
         if not quiet:
-            print("  -> 选第一张遗物")
+            print("  -> pick first relic")
         sess.click_and_wait(RELIC_FIRST_CARD, page)
         return "acted"
 
@@ -855,7 +855,7 @@ def _handle_page(
     # 共用同一个离开坐标，不需要区分当前在哪一态。
     if page == mlgg.vision.states.Page.SUPPORT:
         if not quiet:
-            print("  -> 召唤外援页，点「离开」跳过")
+            print("  -> support page, click leave to skip")
         sess.click_and_wait(LEAVE_BTN, page)
         return "acted"
 
@@ -863,7 +863,7 @@ def _handle_page(
     # 龙宫矿是本次探索专属资源，但用户明确表示这里不花。
     if page == mlgg.vision.states.Page.MID_SHOP:
         if not quiet:
-            print("  -> 中途商店页，点「离开」不消费")
+            print("  -> mid shop, click leave, no spend")
         sess.click_and_wait(LEAVE_BTN, page)
         return "acted"
 
@@ -872,24 +872,24 @@ def _handle_page(
     # 与遗物选择一致，避免引入无法验证的偏好逻辑。
     if page == mlgg.vision.states.Page.EVENT:
         if not quiet:
-            print("  -> 随机事件，选第一个选项")
+            print("  -> random event, pick first option")
         sess.click_and_wait(EVENT_CHOICES[0], page)
         return "acted"
     if page == mlgg.vision.states.Page.ROUTE:
         if not quiet:
-            print("  -> 确认路线")
+            print("  -> confirm route")
         sess.click_and_wait(ROUTE_CONFIRM, page)
         return "acted"
     if page == mlgg.vision.states.Page.VICTORY:
         if not quiet:
-            print("  -> 下一步")
+            print("  -> next")
         sess.click_and_wait(NEXT_STEP, page)
         return "acted"
     if page == mlgg.vision.states.Page.SHOP:
         # 探索结束的结算页。龙宫矿（右上角资源）必须花到 0 才能退出，
         # 否则退出时会被系统回收，等于白打。
         if not quiet:
-            print("  -> 调装结算，按位购买（跳过已标记买不动的位）")
+            print("  -> shop settlement, buy per slot (skip marked)")
         sp = mlgg.bot.shop.Shop(sess)
         outcome = sp.drain()
         # drain 期间每次购买都会更新 sp.ore，GUI 靠它实时显示资源下降
@@ -898,8 +898,8 @@ def _handle_page(
         if outcome == mlgg.bot.shop.UNKNOWN:
             # 连数值都读不到，无法判断是否花完。停下来让人看比猜着退出安全。
             print(
-                "  无法读取龙宫矿数值，已停止且不点完成。\n"
-                "  请人工确认 OCR 是否失效（右上角资源区域）。",
+                "  cannot read ore value, stopped without finishing.\n"
+                "  check OCR manually (top-right resource area).",
                 flush=True,
             )
             return "stop"
@@ -908,47 +908,47 @@ def _handle_page(
             # 所有购买位都买不动但资源还有剩。这一局仍要正常结束，
             # 否则已经投出去的部分也白花了；但之后不该再开新局。
             print(
-                f"  所有购买位都已买满或额度用尽，龙宫矿仍剩 {sp.ore}。\n"
-                "  继续刷迷宫只会白打，本局结束后停止。",
+                f"  all slots maxed or limited, ore left {sp.ore}.\n"
+                "  more maze runs just waste time, stopping after this run.",
                 flush=True,
             )
             sess.click_and_wait(mlgg.bot.shop.FINISH_BTN, page)
             return "exhausted"
 
-        print("  龙宫矿已归零，点完成退出探索", flush=True)
+        print("  ore drained, click done to exit", flush=True)
         sess.click_norm(*mlgg.bot.shop.FINISH_BTN)
         time.sleep(1.5)
         # 完成可能触发「龙宫矿还有剩余，确定要结束吗」之类的确认弹窗
         page2, _ = sess.snapshot()
         if page2 == mlgg.vision.states.Page.POPUP:
-            print("  出现结束确认弹窗，点 OK", flush=True)
+            print("  exit confirm dialog, click OK", flush=True)
             sess.click_norm(*CONFIRM_OK)
             time.sleep(2.0)
         sess.wait_page_change(page)
         return "acted"
     if page == mlgg.vision.states.Page.HOME:
         if not quiet:
-            print("  -> 底部「关卡」tab")
+            print("  -> bottom stage tab")
         sess.click_and_wait(TAB_STAGE, page)
         return "acted"
     if page == mlgg.vision.states.Page.STAGE_MENU:
         if not quiet:
-            print("  -> 迷宫探索入口")
+            print("  -> maze entry")
         sess.click_and_wait(STAGE_MAZE_ENTRY, page)
         return "acted"
     if page == mlgg.vision.states.Page.MAZE_HOME:
         if not quiet:
-            print("  -> 探索准备")
+            print("  -> explore prep")
         sess.click_and_wait(EXPLORE_PREPARE, page)
         return "acted"
     if page == mlgg.vision.states.Page.STAGE_PREP:
         if not quiet:
-            print("  -> 开始探索")
+            print("  -> start explore")
         sess.click_and_wait(EXPLORE_START, page)
         return "acted"
 
     if not quiet:
-        print("  -> 未知页面，等待")
+        print("  -> unknown page, waiting")
     time.sleep(1.0)
     return "acted"
 

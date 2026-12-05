@@ -329,13 +329,13 @@ class Shop:
         """
         for attempt in range(3):
             if is_max_multiplier(self.s.grab()):
-                print(f"  倍率已是 MAX（尝试 {attempt} 次）", flush=True)
+                print(f"  multiplier already MAX (attempt {attempt})", flush=True)
                 return True
             self.click(*MULTIPLIER_BTN, settle=0.5)
         if is_max_multiplier(self.s.grab()):
-            print("  倍率已拉到 MAX", flush=True)
+            print("  multiplier maxed", flush=True)
             return True
-        print("  警告：未能确认倍率为 MAX", flush=True)
+        print("  warning: cannot confirm multiplier MAX", flush=True)
         return False
 
     def buttons(self) -> list[Button]:
@@ -368,7 +368,7 @@ class Shop:
             self.click(nx, ny, settle=0.6)
             bought += 1
             self.bought += 1
-            print(f"    [{label}] 第 {bought} 次 -> norm=({nx}, {ny})", flush=True)
+            print(f"    [{label}] attempt {bought} -> norm=({nx}, {ny})", flush=True)
         return bought
 
     def _goto(self, slot: ledger.Slot) -> None:
@@ -494,12 +494,12 @@ class Shop:
             outcome = self._pour(slot)
 
             if outcome == "empty":
-                print("  龙宫矿已归零", flush=True)
+                print("  ore drained to zero", flush=True)
                 return DRAINED
             if outcome != "spent":
                 self.ledger.mark(slot, outcome)
                 self.ledger.save()
-                print(f"  标记不可买 {slot.key} 原因={outcome}", flush=True)
+                print(f"  mark unpurchasable {slot.key} reason={outcome}", flush=True)
 
         final = read_resource(self.s.grab())
         self.ore = final
@@ -508,8 +508,8 @@ class Shop:
         if final is None:
             return UNKNOWN
         print(
-            f"  所有购买位都买不动了，龙宫矿仍剩 {final}"
-            "（每日额度用尽或等级已拉满）",
+            f"  all slots unpurchasable, ore left {final}"
+            " (daily limit or level maxed)",
             flush=True,
         )
         return BLOCKED_ALL

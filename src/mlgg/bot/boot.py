@@ -174,10 +174,10 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
     """
     if mlgg.core.steam.is_running():
         if verbose:
-            print("游戏已在运行，跳过启动")
+            print("game already running, skip launch")
     else:
         if verbose:
-            print("启动游戏...")
+            print("launching game...")
         ok, msg = mlgg.core.steam.launch()
         if verbose:
             print(f"  {msg}")
@@ -187,7 +187,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
     hwnd, rect, offset = wait_window()
     mlgg.core.window.activate(hwnd)
     if verbose:
-        print(f"窗口就绪 HWND=0x{hwnd:08X} 客户区 {rect.width}x{rect.height}")
+        print(f"window ready HWND=0x{hwnd:08X} client {rect.width}x{rect.height}")
 
     # 窗口刚出现时可能还在黑屏加载，先给一点缓冲
     time.sleep(2.0)
@@ -199,7 +199,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
 
         if page in HOME_PAGES:
             if verbose:
-                print(f"已进入主页：{page.value}")
+                print(f"entered home page: {page.value}")
             return hwnd, rect, offset
 
         if page == last_page:
@@ -209,7 +209,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             last_page = page
 
         if verbose:
-            print(f"  [{step:02d}] {page.value} (white={feat.full_white:.2f} center={feat.center_white:.2f}) -> 点击推进")
+            print(f"  [{step:02d}] {page.value} (white={feat.full_white:.2f} center={feat.center_white:.2f}) -> click to advance")
 
         # 加载态：前几次耐心等，持续不动就当作静态白底页（免责声明等）去点击推进。
         # 免责声明页是白底带少量文字，full_white 在 0.93~0.97，会被判成加载态，
@@ -219,7 +219,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 time.sleep(1.5)
                 continue
             if verbose:
-                print("    加载态持续不动，按静态页处理，点击推进")
+                print("    loading stuck, treat as static page, click to advance")
             click(rect, *CENTER)
             time.sleep(1.8)
             continue
@@ -229,7 +229,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             frame = grab(hwnd, rect, offset)
             if has_relogin_button(frame):
                 if verbose:
-                    print("    检测到重新登录弹窗，点返回标题界面")
+                    print("    sign-in-again dialog detected, back to title")
                 click(rect, *RELOGIN_BTN)
                 time.sleep(2.5)
             else:
@@ -241,16 +241,16 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                     # 设置齿轮，点它会打开设置菜单，越关越多。
                     if has_bottom_nav(frame):
                         if verbose:
-                            print("    弹窗找不到 X 且已在游戏内，点首页回避齿轮")
+                            print("    popup without X and in-game, click home to avoid gear")
                         click(rect, *TAB_HOME)
                     else:
                         if verbose:
-                            print("    弹窗找不到 X，点右上角兜底")
+                            print("    popup without X, fallback top-right")
                         btn = POPUP_CLOSE
                         click(rect, *btn)
                 else:
                     if verbose:
-                        print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+                        print(f"    close popup @ ({btn[0]:.3f}, {btn[1]:.3f})")
                     click(rect, *btn)
                 time.sleep(1.2)
             continue
@@ -261,12 +261,12 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             if target is None:
                 # 战斗页：点 SKIP 直接跳结算，省下十几秒
                 if verbose:
-                    print("    战斗中，点 SKIP")
+                    print("    in battle, click SKIP")
                 click(rect, *BATTLE_SKIP)
                 time.sleep(1.2)
                 continue
             if verbose:
-                print(f"    {page.value} 页，点击推进按钮")
+                print(f"    {page.value} page, click advance button")
             click(rect, *target)
             time.sleep(1.8)
             continue
@@ -277,13 +277,13 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             frame = grab(hwnd, rect, offset)
             if has_bottom_nav(frame):
                 if verbose:
-                    print("    已在游戏内，点底部「首页」回主页")
+                    print("    in-game, click bottom home to return")
                 click(rect, *TAB_HOME)
                 time.sleep(1.8)
                 same_count = 0
                 continue
             if verbose:
-                print("    加载态持续不动，按静态页处理，点击推进")
+                print("    loading stuck, treat as static page, click to advance")
             click(rect, *CENTER)
             time.sleep(1.8)
             same_count = 0
@@ -299,10 +299,10 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             btn = popup_mod.find_close_button(grab(hwnd, rect, offset))
             if btn is None:
                 if verbose:
-                    print("    中央点击无效，未找到 X，点右上角兜底")
+                    print("    center click ineffective, no X, fallback top-right")
                 btn = POPUP_CLOSE
             elif verbose:
-                print(f"    中央点击无效，关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+                print(f"    center click ineffective, close popup @ ({btn[0]:.3f}, {btn[1]:.3f})")
             click(rect, *btn)
             time.sleep(1.2)
             same_count = 0
@@ -321,13 +321,13 @@ def restart(verbose: bool = True) -> tuple[int, mlgg.core.input.ClientRect, tupl
     杀完留 3 秒再 launch：进程刚消失时 Steam 可能还在收尾，立刻启动会被忽略。
     """
     if verbose:
-        print("  重启游戏：结束进程", flush=True)
+        print("  restart game: killing process", flush=True)
     if mlgg.core.steam.is_running() and not mlgg.core.steam.kill():
         raise BootError("游戏进程无法结束")
     time.sleep(3.0)
 
     if verbose:
-        print("  重启游戏：重新拉起", flush=True)
+        print("  restart game: relaunching", flush=True)
     ok, msg = mlgg.core.steam.launch()
     if verbose:
         print(f"    {msg}", flush=True)
@@ -343,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
     hwnd, rect, offset = boot_until_home(verbose=not args.quiet)
-    print(f"就绪 HWND=0x{hwnd:08X} 客户区 {rect.width}x{rect.height}")
+    print(f"ready HWND=0x{hwnd:08X} client {rect.width}x{rect.height}")
     return 0
 
 

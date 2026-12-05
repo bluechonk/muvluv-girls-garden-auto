@@ -67,7 +67,7 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
         # 画面和上一次完全一样，说明上一次点击没生效，再点也没用
         if last_sig is not None and abs(sig - last_sig) < 5000:
             if verbose:
-                print("    画面无变化，停止清理", flush=True)
+                print("    no screen change, stop cleanup", flush=True)
             return closed
         last_sig = sig
 
@@ -79,10 +79,10 @@ def dismiss_all(session, max_rounds: int = 10, verbose: bool = True) -> int:
             # 连续 13 轮死循环。没有可靠的 X 锚点说明这一页不该在这里关，
             # 交回主循环按页面类型处理。
             if verbose:
-                print("    未找到 X 锚点，停止清理交给主循环", flush=True)
+                print("    no X anchor, stop cleanup, hand to loop", flush=True)
             return closed
         if verbose:
-            print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})", flush=True)
+            print(f"    close popup @ ({btn[0]:.3f}, {btn[1]:.3f})", flush=True)
 
         mlgg.core.input.click_norm_preserving_cursor(
             session.rect, btn[0], btn[1], hwnd=session.hwnd
