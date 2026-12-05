@@ -134,6 +134,8 @@ class Features:
     finish_btn: float
     center_white: float
     left_band: int
+    title_bar: float
+    nav_bar: float
 
 
 def left_band_count(frame: Frame) -> int:
@@ -171,6 +173,10 @@ def features(frame: Frame) -> Features:
         # 中央大片白：各类弹窗（每日登录、重新登录提示）的特征，主页中央不会是白
         center_white=ratio(frame, 0.13, 0.05, 0.87, 0.92, _is_white, 3),
         left_band=left_band_count(frame),
+        # 左上标题栏与底部导航栏的白色占比。有 UI 框架的页面（首页、关卡、弹窗）
+        # 两者都明显非零；加载过场插画是整屏立绘，这两个区域几乎没有白。
+        title_bar=ratio(frame, 0.02, 0.005, 0.30, 0.09, _is_white, 2),
+        nav_bar=ratio(frame, 0.25, 0.90, 0.98, 1.0, _is_white, 2),
     )
 
 
@@ -184,6 +190,14 @@ def classify(frame: Frame) -> tuple[Page, Features]:
 
     # 整屏几乎全白：加载过场，或窗口被白色界面遮挡。必须单独判，否则会误判成探索页
     if f.full_white > 0.85:
+        return Page.LOADING, f
+
+    # 加载过场插画：整屏角色立绘，没有 UI 框架。
+    # 这类画面中央白度可能很高（浅色立绘），会被误判成弹窗，
+    # 但它没有左上标题栏、也没有底部导航栏，靠这两点区分。
+    # 注意必须排在暗蓝页判断之后：战斗/路线/遗物同样没有浅色 UI 框架，
+    # 放在前面会把它们全吞成加载态。
+    if f.title_bar < 0.08 and f.nav_bar < 0.25 and f.top_dark_blue < 0.15:
         return Page.LOADING, f
 
     # VICTORY 结算动画：中央白、右下整片白，但粉色大字还没浮现。

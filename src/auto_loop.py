@@ -22,6 +22,7 @@ import time
 import boot
 import detect
 import game_window
+import popup
 import rpa_core
 import shop
 import states
@@ -33,8 +34,9 @@ NEXT_STEP = (0.9025, 0.929)
 EXPLORE_PREPARE = (0.8955, 0.8224)
 EXPLORE_START = (0.9094, 0.9426)
 
-# 底部导航「关卡」tab（游戏首页 → 关卡菜单）
-TAB_STAGE = (0.5876, 0.949)
+# 底部导航「关卡」tab（游戏首页 → 关卡菜单）。坐标用 OCR 读出的标签中心实测校准，
+# 原来配的 0.5876 偏了 0.018，点在图标边缘外。
+TAB_STAGE = (0.6052, 0.9501)
 # 关卡菜单页右上「迷宫探索」入口卡片（关卡菜单 → 迷宫探索页）
 STAGE_MAZE_ENTRY = (0.891, 0.310)
 POPUP_CLOSE = (0.963, 0.055)
@@ -165,6 +167,14 @@ def run(max_cycles: int, stall_limit: int, quiet: bool) -> int:
     same_count = 0
     cycles = 0
 
+    # 进游戏后可能挂着公告、签到、活动提示等各种弹窗，先把它们全关掉，
+    # 否则后续识别和点击都会被遮挡层干扰。
+    if not quiet:
+        print("清理启动弹窗...")
+    closed = popup.dismiss_all(sess, verbose=not quiet)
+    if not quiet:
+        print(f"  关闭 {closed} 个弹窗")
+
     if not quiet:
         print(f"窗口客户区 {sess.rect.width}x{sess.rect.height} @ ({sess.rect.x},{sess.rect.y})")
 
@@ -206,9 +216,10 @@ def run(max_cycles: int, stall_limit: int, quiet: bool) -> int:
             time.sleep(0.8)
             continue
 
-        # 弹窗（每日登录、重新登录提示等）
+        # 弹窗（每日登录、签到、公告、活动提示、重新登录等）
         if page == states.Page.POPUP:
-            if boot.has_relogin_button(sess.grab()):
+            frame = sess.grab()
+            if boot.has_relogin_button(frame):
                 # 「由于日期变更，需要重新登录」：点返回标题，然后重走启动流程
                 print("  -> 检测到重新登录弹窗，返回标题并重新登录", flush=True)
                 sess.click_norm(*boot.RELOGIN_BTN)
@@ -217,9 +228,14 @@ def run(max_cycles: int, stall_limit: int, quiet: bool) -> int:
                 last_page = None
                 same_count = 0
                 continue
+            # 各类弹窗的关闭按钮位置不固定，用视觉检测找右上角的白色 X
+            btn = popup.find_close_button(frame)
+            if btn is None:
+                # 找不到 X 就点右上角常见位置兜底
+                btn = POPUP_CLOSE
             if not quiet:
-                print("  -> 关闭弹窗")
-            sess.click_norm(*POPUP_CLOSE)
+                print(f"  -> 关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+            sess.click_norm(*btn)
             time.sleep(1.2)
             continue
 

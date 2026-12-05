@@ -16,6 +16,7 @@ import time
 
 import detect
 import game_window
+import popup as popup_mod
 import rpa_core
 import states
 import steam
@@ -32,17 +33,38 @@ RELOGIN_BTN = (0.499, 0.750)
 # 战斗页右上角 SKIP 按钮
 BATTLE_SKIP = (0.934, 0.0915)
 
+# 底部导航「首页」tab（回主页）
+TAB_HOME = (0.3518, 0.9522)
+
+
+def _has_bottom_nav(frame: detect.Frame) -> bool:
+    """底部是否有导航栏，用来判断当前是否已在游戏内界面。
+
+    游戏内各页面底部都有一排圆角标签（首页/社团/剧情/关卡/...），
+    该区域白色占比约 0.4 以上；加载过场和标题页没有这条栏。
+    """
+    import states
+
+    return states.ratio(frame, 0.25, 0.90, 0.98, 1.0, states._is_white, 2) > 0.35
+
 # 判断弹窗是否带粉色主按钮的区域（重新登录弹窗特征）
 POPUP_BTN_ROI = (0.42, 0.72, 0.58, 0.78)
 
 # 进入主页的标志页面。首页/关卡菜单/迷宫探索页都算「启动完成」，
 # 后续导航由 auto_loop 按页面类型逐步推进。
+# 战斗、遗物、路线这些也已经是在游戏内了，同样交回给 auto_loop，
+# 不要让 boot 在启动阶段硬扛战斗——实测会在战斗页和加载页之间反复横跳，
+# 最后点中央误入学员列表等无关页面。
 HOME_PAGES = {
     states.Page.HOME,
     states.Page.STAGE_MENU,
     states.Page.MAZE_HOME,
     states.Page.STAGE_PREP,
     states.Page.SHOP,
+    states.Page.BATTLE,
+    states.Page.RELIC,
+    states.Page.ROUTE,
+    states.Page.VICTORY,
 }
 
 # 启动途中可能遇到的、需要按固定按钮推进的页面。
@@ -180,7 +202,13 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, rpa
                 click(rect, *RELOGIN_BTN)
                 time.sleep(2.5)
             else:
-                click(rect, *POPUP_CLOSE)
+                # 公告/签到/活动提示等弹窗形态各异，X 位置不固定，用视觉检测
+                btn = popup_mod.find_close_button(frame)
+                if btn is None:
+                    btn = POPUP_CLOSE
+                if verbose:
+                    print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
+                click(rect, *btn)
                 time.sleep(1.2)
             continue
 
@@ -198,6 +226,24 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, rpa
                 print(f"    {page.value} 页，点击推进按钮")
             click(rect, *target)
             time.sleep(1.8)
+            continue
+
+        # 未知页面：如果底部有导航栏（说明已经在游戏内），点「首页」回主页，
+        # 而不是乱点中央——实测点中央会误触各种入口（学员、道具、招募等）。
+        if page in (states.Page.UNKNOWN, states.Page.LOADING) and same_count >= 2:
+            frame = grab(hwnd, rect, offset)
+            if _has_bottom_nav(frame):
+                if verbose:
+                    print("    已在游戏内，点底部「首页」回主页")
+                click(rect, *TAB_HOME)
+                time.sleep(1.8)
+                same_count = 0
+                continue
+            if verbose:
+                print("    加载态持续不动，按静态页处理，点击推进")
+            click(rect, *CENTER)
+            time.sleep(1.8)
+            same_count = 0
             continue
 
         click(rect, *CENTER)
