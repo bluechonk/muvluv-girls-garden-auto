@@ -342,9 +342,6 @@ def collect(session) -> ShopState:
     每次切 tab 后都要等页面渲染完再截图，否则会读到上一个 tab 的内容
     （实测不等刷新会导致四个子 tab 读到同一份数据，条目重复 4 遍）。
     """
-    import mlgg.bot.shop
-
-    sp = mlgg.bot.shop.Shop(session)
     modules: dict[str, ModuleState] = {}
 
     # 每日页：四个子 tab 各读一次，合成一个模块

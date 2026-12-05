@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import ctypes
 import struct
-import sys
 import zlib
 from ctypes import wintypes
 

@@ -13,8 +13,8 @@ from __future__ import annotations
 import sys
 import time
 
-from PyQt6.QtCore import QObject, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QImage, QPixmap
+from PyQt6.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -755,7 +755,8 @@ class MainWindow(QMainWindow):
                     # 顺手把预览目标一起缓存，避免下一帧再查一次窗口
                     self._resolve_preview_target()
                     return
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001,S110 - 窗口刚重建时枚举可能失败
+                # 下面统一落到「未检测」，状态栏看得见，不是无声失败。
                 pass
         self.kv_pid.setText("PID    —")
         self.kv_process.setText("进程    未检测")

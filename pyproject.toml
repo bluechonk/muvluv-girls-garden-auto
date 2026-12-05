@@ -26,3 +26,8 @@ packages = ["src/mlgg"]
 
 [tool.uv]
 package = true
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+]

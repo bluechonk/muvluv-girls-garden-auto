@@ -76,7 +76,8 @@ def read_title(frame: Frame) -> str:
         from mlgg.vision import ocr
 
         return "".join(ocr.read_text(frame, TITLE_ROI))
-    except Exception:
+    except Exception:  # noqa: BLE001 - OCR 是可选依赖，装不上时不能拖垮识别
+        # 返回空串，调用方按「标题无法区分」走兜底分支。
         return ""
 
 
@@ -444,7 +445,7 @@ def classify(frame: Frame) -> tuple[Page, Features]:
 
             if ocr.is_battle(frame):
                 return Page.BATTLE, f
-        except Exception:
+        except Exception:  # noqa: BLE001,S110 - 有意降级，理由见下
             # OCR 不可用时退回颜色判断，宁可漏判战斗也不误判成别的页
             pass
         # 召唤外援 / 随机事件 / 中途商店三页与遗物、路线同为暗蓝底，

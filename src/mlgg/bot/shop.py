@@ -19,7 +19,6 @@ import time
 from dataclasses import dataclass
 
 import mlgg.vision.detect
-from mlgg.vision.detect import Frame
 import mlgg.core.input
 import mlgg.vision.states
 
