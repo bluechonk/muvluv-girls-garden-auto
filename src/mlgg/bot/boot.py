@@ -220,7 +220,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 continue
             if verbose:
                 print("    加载态持续不动，按静态页处理，点击推进")
-            click(rect, *CENTER, hwnd=hwnd)
+            click(rect, *CENTER)
             time.sleep(1.8)
             continue
 
@@ -230,7 +230,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             if has_relogin_button(frame):
                 if verbose:
                     print("    检测到重新登录弹窗，点返回标题界面")
-                click(rect, *RELOGIN_BTN, hwnd=hwnd)
+                click(rect, *RELOGIN_BTN)
                 time.sleep(2.5)
             else:
                 # 公告/签到/活动提示等弹窗形态各异，X 位置不固定，用视觉检测
@@ -242,16 +242,16 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                     if _has_bottom_nav(frame):
                         if verbose:
                             print("    弹窗找不到 X 且已在游戏内，点首页回避齿轮")
-                        click(rect, *TAB_HOME, hwnd=hwnd)
+                        click(rect, *TAB_HOME)
                     else:
                         if verbose:
                             print("    弹窗找不到 X，点右上角兜底")
                         btn = POPUP_CLOSE
-                        click(rect, *btn, hwnd=hwnd)
+                        click(rect, *btn)
                 else:
                     if verbose:
                         print(f"    关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
-                    click(rect, *btn, hwnd=hwnd)
+                    click(rect, *btn)
                 time.sleep(1.2)
             continue
 
@@ -262,12 +262,12 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 # 战斗页：点 SKIP 直接跳结算，省下十几秒
                 if verbose:
                     print("    战斗中，点 SKIP")
-                click(rect, *BATTLE_SKIP, hwnd=hwnd)
+                click(rect, *BATTLE_SKIP)
                 time.sleep(1.2)
                 continue
             if verbose:
                 print(f"    {page.value} 页，点击推进按钮")
-            click(rect, *target, hwnd=hwnd)
+            click(rect, *target)
             time.sleep(1.8)
             continue
 
@@ -278,18 +278,18 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             if _has_bottom_nav(frame):
                 if verbose:
                     print("    已在游戏内，点底部「首页」回主页")
-                click(rect, *TAB_HOME, hwnd=hwnd)
+                click(rect, *TAB_HOME)
                 time.sleep(1.8)
                 same_count = 0
                 continue
             if verbose:
                 print("    加载态持续不动，按静态页处理，点击推进")
-            click(rect, *CENTER, hwnd=hwnd)
+            click(rect, *CENTER)
             time.sleep(1.8)
             same_count = 0
             continue
 
-        click(rect, *CENTER, hwnd=hwnd)
+        click(rect, *CENTER)
         time.sleep(1.8)
 
         # 连续多次点不动，可能还有别的弹窗挡住，补一次关闭
@@ -303,7 +303,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
                 btn = POPUP_CLOSE
             elif verbose:
                 print(f"    中央点击无效，关闭弹窗 @ ({btn[0]:.3f}, {btn[1]:.3f})")
-            click(rect, *btn, hwnd=hwnd)
+            click(rect, *btn)
             time.sleep(1.2)
             same_count = 0
 
