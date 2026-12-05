@@ -285,6 +285,32 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
     raise BootError(f"{max_steps} 步内未进入主页")
 
 
+def restart(verbose: bool = True) -> tuple[int, mlgg.core.input.ClientRect, tuple[int, int]]:
+    """杀掉游戏进程、重新启动、推进到主页。
+
+    游戏会卡在 LOADING 转圈不动，这时任何点击都没有响应、识别结果永远是同一页，
+    程序层面无解。实测迷宫探索页连点二十多次「探索准备」画面不变，
+    只有重启进程才能恢复。
+
+    杀之前不在游戏内做任何操作，也不等存档——卡死状态下等多久都不会变。
+    杀完留 3 秒再 launch：进程刚消失时 Steam 可能还在收尾，立刻启动会被忽略。
+    """
+    if verbose:
+        print("  重启游戏：结束进程", flush=True)
+    if mlgg.core.steam.is_running() and not mlgg.core.steam.kill():
+        raise BootError("游戏进程无法结束")
+    time.sleep(3.0)
+
+    if verbose:
+        print("  重启游戏：重新拉起", flush=True)
+    ok, msg = mlgg.core.steam.launch()
+    if verbose:
+        print(f"    {msg}", flush=True)
+    if not ok:
+        raise BootError(msg)
+    return boot_until_home(verbose=verbose)
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 

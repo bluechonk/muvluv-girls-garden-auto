@@ -145,6 +145,36 @@ def is_running() -> bool:
     return False
 
 
+def kill(timeout: float = 20.0) -> bool:
+    """结束游戏进程，等它真的消失后返回。
+
+    游戏卡在 LOADING 转圈时任何点击都不会有响应，程序层面无解，只能杀进程重开。
+    实测迷宫探索页连续点二十多次「探索准备」，画面停在 LOADING 不动。
+
+    用 TerminateProcess 而不是 taskkill：不依赖外部命令，也省掉解析 GBK 输出。
+    """
+    import mlgg.core.window
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    PROCESS_TERMINATE = 0x0001
+
+    pids = mlgg.core.window.find_pids(mlgg.core.window.DEFAULT_EXE)
+    if not pids:
+        return True
+    for pid in pids:
+        handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
+        if handle:
+            kernel32.TerminateProcess(handle, 1)
+            kernel32.CloseHandle(handle)
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not is_running():
+            return True
+        time.sleep(0.5)
+    return not is_running()
+
+
 def launch() -> tuple[bool, str]:
     """启动游戏，返回 (是否成功, 说明)。
 

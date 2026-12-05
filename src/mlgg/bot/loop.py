@@ -17,9 +17,10 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable
 
 import mlgg.bot.boot
@@ -68,6 +69,27 @@ EVENT_CHOICES = ((0.7115, 0.6278), (0.7115, 0.7572))
 POLL_INTERVAL = 0.4
 ACTION_TIMEOUT = 6.0
 
+# 卡死时最多重启几次游戏进程。再多说明不是偶发卡顿而是稳定复现的问题，
+# 继续重启只会无限空转，该停下来交人工。
+MAX_GAME_RESTARTS = 3
+
+
+def next_recovery_action(recoveries: int) -> str:
+    """同一处卡死第 N 次尝试恢复时该做什么，返回 "home" / "restart" / "stop"。
+
+    抽成纯函数是为了能单测：卡死恢复曾经静默失效（引用未导入的名字抛
+    NameError，被空 except 吞掉），而它只在游戏真卡住时才走到，
+    实机无法按需复现，只能靠单测锁住。
+
+    第一次只点首页 tab——多数「卡住」是浮层遮挡或导航错位，代价小。
+    之后重启游戏进程——游戏卡在 LOADING 转圈时任何点击都没有响应。
+    """
+    if recoveries <= 1:
+        return "home"
+    if recoveries <= MAX_GAME_RESTARTS + 1:
+        return "restart"
+    return "stop"
+
 
 @dataclass
 class LoopStats:
@@ -90,6 +112,24 @@ class LoopStats:
 
 # 事件回调签名：kind 取值 log / page / shop / done，payload 为对应内容
 EventFn = Callable[[str, object], None]
+
+
+def _make_emitter(on_event: EventFn | None) -> EventFn:
+    """包一层事件回调，保证回调异常不会打断主循环。
+
+    不能静默吞掉：GUI 侧的 bug 会永远看不见。也不能用 log() 报错——
+    log 本身就走 emit，回调再失败就递归了。所以直接写 stderr。
+    """
+
+    def emit(kind: str, payload: object) -> None:
+        if on_event is None:
+            return
+        try:
+            on_event(kind, payload)
+        except Exception as exc:  # noqa: BLE001 - 回调出错不能影响主循环
+            print(f"[event-callback] {kind}: {exc}", file=sys.stderr, flush=True)
+
+    return emit
 
 
 class LoopController:
@@ -336,12 +376,7 @@ def run(
     st.started = time.time()
     st.running = True
 
-    def emit(kind: str, payload: object) -> None:
-        if on_event is not None:
-            try:
-                on_event(kind, payload)
-            except Exception:  # noqa: BLE001 - 回调出错不能影响主循环
-                pass
+    emit = _make_emitter(on_event)
 
     def log(msg: str) -> None:
         st.message = msg
@@ -379,6 +414,8 @@ def _run_impl(
     sess = Session()
     last_page: mlgg.vision.states.Page | None = None
     same_count = 0
+    # 同一处卡死已尝试的恢复次数：1 次点首页，之后重启游戏
+    recoveries = 0
     cycles = 0
     errors = 0
     restarts = 0
@@ -472,6 +509,8 @@ def _run_impl(
                 )
             same_count = 0
             last_page = page
+            # 页面真的变了才说明恢复正常，重置升级计数
+            recoveries = 0
         else:
             same_count += 1
 
@@ -495,16 +534,50 @@ def _run_impl(
         if action_result == "acted":
             cycles += 1
             st.cycles = cycles
-            same_count = 0
+            # 这里不能重置 same_count。它衡量的是「页面有没有变」，
+            # 而「点了但页面没变」恰恰是卡住的表现。之前在这里清零，
+            # 导致游戏卡在 LOADING 时卡死检测永远到不了阈值，
+            # 实测连点二十多次「探索准备」空转。
 
-        # 非战斗页面长时间不变，视为卡死：尝试点一次首页脱困而不是直接退出
+        # 页面长时间不变：先点首页脱困，再不行就重启游戏进程。
+        # 游戏卡在 LOADING 转圈时任何点击都没有响应，程序层面无解，
+        # 只有杀进程重开才能恢复。升级策略见 next_recovery_action。
         if same_count > stall_limit:
-            log(f"卡死：停留在 {describe(page)} 超过 {stall_limit} 次轮询，尝试脱困")
-            try:
-                sess.click_norm(*TAB_HOME)
-                time.sleep(2.0)
-            except Exception:  # noqa: BLE001 - 脱困动作失败不影响后续
-                pass
+            recoveries += 1
+            recovery = next_recovery_action(recoveries)
+
+            if recovery == "stop":
+                log(
+                    f"卡死无法恢复：停留在 {describe(page)}，"
+                    f"已重启游戏 {restarts} 次仍无效，停止并交人工",
+                )
+                st.running = False
+                st.finished = time.time()
+                return 5
+
+            if recovery == "home":
+                log(f"卡死：停留在 {describe(page)} 超过 {stall_limit} 次轮询，点首页脱困")
+                try:
+                    sess.click_norm(*mlgg.bot.boot.TAB_HOME)
+                    time.sleep(2.0)
+                except Exception as exc:  # noqa: BLE001 - 脱困动作失败不影响后续
+                    # 必须记录。这里原本写的是裸 TAB_HOME（未导入），抛 NameError
+                    # 后被空 except 静默吞掉，脱困从来没生效过也没人发现。
+                    log(f"  脱困动作失败：{exc}")
+            else:
+                restarts += 1
+                st.restarts = restarts
+                log(
+                    f"卡死：点首页无效，第 {restarts} 次重启游戏"
+                    f"（停留在 {describe(page)}）"
+                )
+                try:
+                    sess.hwnd, sess.rect, sess.offset = mlgg.bot.boot.restart(
+                        verbose=not quiet
+                    )
+                except Exception as exc:  # noqa: BLE001 - 重启失败下一轮再试
+                    log(f"  重启失败：{exc}")
+                    time.sleep(15.0)
             same_count = 0
             last_page = None
             cycles += 1
@@ -535,12 +608,7 @@ def _handle_page(
     "stop"   需要人工介入，调用方应停止
     "wait"   只是等待，不算一次动作
     """
-    def emit(kind: str, payload: object) -> None:
-        if on_event is not None:
-            try:
-                on_event(kind, payload)
-            except Exception:  # noqa: BLE001
-                pass
+    emit = _make_emitter(on_event)
 
     # 战斗：SKIP 可点就点，不可点就等战斗自己打完进 VICTORY 页
     if page == mlgg.vision.states.Page.BATTLE:
