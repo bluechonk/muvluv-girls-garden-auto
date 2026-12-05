@@ -156,18 +156,9 @@ def grab(hwnd: int, rect: mlgg.core.input.ClientRect, offset: tuple[int, int]) -
     return Frame.grab_window(rect, hwnd, offset)
 
 
-def click(
-    rect: mlgg.core.input.ClientRect,
-    nx: float,
-    ny: float,
-    hwnd: int = 0,
-) -> None:
-    """点击。传 hwnd 则借前台点完归还。
-
-    启动阶段要连点十几下推进标题页与免责声明，不归还的话游戏会一直
-    占着前台，用户没法同时做别的事。
-    """
-    mlgg.core.input.click_norm_preserving_cursor(rect, nx, ny, hwnd=hwnd)
+def click(rect: mlgg.core.input.ClientRect, nx: float, ny: float) -> None:
+    """点击。焦点由 boot_until_home 开头统一置前一次，不在这里反复切换。"""
+    mlgg.core.input.click_norm_preserving_cursor(rect, nx, ny)
 
 
 def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlgg.core.input.ClientRect, tuple[int, int]]:
@@ -176,6 +167,10 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
     每一步都重新识别页面：认出主页就停；认出已知可操作的页面就按规则操作；
     认不出（标题页、免责声明、各类弹窗）就点屏幕中央，靠游戏自身的
     「点击推进」行为过关。
+
+    开头置前一次是必要的：Unity 只认前台窗口的输入，而标题页必须点掉才能继续。
+    这是整个流程里唯一主动改焦点的地方——启动阶段用户还没开始操作别的窗口，
+    代价最小。进入主循环后不再动焦点，游戏不在前台就暂停等待。
     """
     if mlgg.core.steam.is_running():
         if verbose:
@@ -190,6 +185,7 @@ def boot_until_home(max_steps: int = 25, verbose: bool = True) -> tuple[int, mlg
             raise BootError(msg)
 
     hwnd, rect, offset = wait_window()
+    mlgg.core.window.activate(hwnd)
     if verbose:
         print(f"窗口就绪 HWND=0x{hwnd:08X} 客户区 {rect.width}x{rect.height}")
 

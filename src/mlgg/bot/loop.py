@@ -71,6 +71,13 @@ EVENT_CHOICES = ((0.7115, 0.6278), (0.7115, 0.7572))
 POLL_INTERVAL = 0.4
 ACTION_TIMEOUT = 6.0
 
+# 游戏不在前台时，点击前最多等多久。
+# Unity New Input System 走 Raw Input 只认前台窗口，而点击非前台窗口
+# 会让 Windows 自动激活它——所以「既在后台又能被点」做不到。
+# 用户选择：不在前台就暂停等待，绝不主动抢焦点。
+# 超时后放弃本轮（而不是硬点），避免用户长时间没回来时死等。
+FOREGROUND_WAIT = 120.0
+
 # 卡死时最多重启几次游戏进程。再多说明不是偶发卡顿而是稳定复现的问题，
 # 继续重启只会无限空转，该停下来交人工。
 MAX_GAME_RESTARTS = 3
@@ -235,6 +242,8 @@ class Session:
         self.yield_to_user = yield_to_user
         self.guard = mlgg.core.input.UserActivityGuard() if yield_to_user else None
         self.hwnd = 0
+        # 因游戏不在前台而暂停：主循环据此区分「用户切走了」和「真的卡死」
+        self.waiting_foreground = False
         self.rect: mlgg.core.input.ClientRect | None = None
         # 客户区相对窗口左上角的偏移，PrintWindow 裁切时用
         self.offset = (0, 0)
@@ -310,16 +319,60 @@ class Session:
     def snapshot(self) -> tuple[mlgg.vision.states.Page, mlgg.vision.states.Features]:
         return mlgg.vision.states.classify(self.grab())
 
-    def click_norm(self, nx: float, ny: float) -> None:
+    def is_foreground(self) -> bool:
+        """游戏是否在前台。截图不需要前台，点击需要。"""
+        return mlgg.core.window.foreground_hwnd() == self.hwnd
+
+    def wait_foreground(self, timeout: float | None = None) -> bool:
+        """等游戏回到前台，期间绝不主动切换窗口。
+
+        这是「不抢鼠标」的落点：Unity 只认前台窗口的输入，
+        而把游戏拉到前台这个动作本身就是抢焦点。
+        所以不在前台时选择等，而不是抢——用户切走了就停着，
+        切回来自动继续。
+
+        只在真正要点击时等，识别与截图照常跑（PrintWindow 不需要前台）。
+        """
+        # 默认值在调用时取，不在定义时绑定——否则改模块常量不生效
+        if timeout is None:
+            timeout = FOREGROUND_WAIT
+
+        self.waiting_foreground = False
+        if self.is_foreground():
+            self.waiting_foreground = False
+            return True
+        print("  游戏不在前台，暂停点击等待切回", flush=True)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            # 收到停止指令就立刻结束等待，否则最长要干等 120 秒
+            if self.should_stop is not None and self.should_stop():
+                print("  等待前台期间收到停止指令", flush=True)
+                self.waiting_foreground = True
+                return False
+            if self.ensure_alive() and self.is_foreground():
+                print("  游戏已回到前台，继续", flush=True)
+                return True
+            time.sleep(0.5)
+        print(f"  等待前台超时（{timeout:.0f}s），跳过本轮点击", flush=True)
+        self.waiting_foreground = True
+        return False
+
+    def click_norm(self, nx: float, ny: float) -> bool:
+        """点击。返回是否真的点到了。
+
+        两道让行：用户在动鼠标时先等，游戏不在前台时也等。
+        后者超时则放弃本次点击并返回 False，让调用方知道
+        「这轮没做成」而不是误判成页面卡死。
+        """
         # 用户在用鼠标时先让行，避免抢用户的输入
         if self.guard is not None and not self.guard.wait_until_idle(timeout=8.0):
             print("  用户持续操作鼠标，跳过本次点击", flush=True)
-            return
-        # 光标还原 + 焦点归还：两者缺一都会「抢鼠标」。
-        # hwnd 交给点击函数处理，它借前台点完就还。
-        mlgg.core.input.click_norm_preserving_cursor(
-            self.rect, nx, ny, hwnd=self.hwnd
-        )
+            return False
+        if not self.wait_foreground():
+            return False
+        # 光标还原：点完立刻把光标放回原位，不打断用户操作鼠标
+        mlgg.core.input.click_norm_preserving_cursor(self.rect, nx, ny)
+        return True
 
     def click_and_wait(
         self,
@@ -469,6 +522,9 @@ def _run_impl(
     controller: LoopController | None,
 ) -> int:
     sess = Session()
+    # 让等待前台能被停止指令打断
+    if controller is not None:
+        sess.should_stop = controller.should_stop
     last_page: mlgg.vision.states.Page | None = None
     same_count = 0
     # 同一处卡死已尝试的恢复次数：1 次点首页，之后重启游戏
@@ -601,6 +657,11 @@ def _run_impl(
             # 而「点了但页面没变」恰恰是卡住的表现。之前在这里清零，
             # 导致游戏卡在 LOADING 时卡死检测永远到不了阈值，
             # 实测连点二十多次「探索准备」空转。
+
+        # 因为游戏不在前台而暂停时，不计入卡死——那是用户在忙，不是程序卡住。
+        if sess.waiting_foreground:
+            same_count = 0
+            continue
 
         # 页面长时间不变：先点首页脱困，再不行就重启游戏进程。
         # 游戏卡在 LOADING 转圈时任何点击都没有响应，程序层面无解，
