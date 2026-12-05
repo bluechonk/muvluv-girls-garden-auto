@@ -864,8 +864,7 @@ def _handle_page(
     if page == mlgg.vision.states.Page.EVENT:
         if not quiet:
             print("  -> 随机事件，选第一个选项")
-        sess.click_norm(*EVENT_CHOICES[0])
-        time.sleep(1.5)
+        sess.click_and_wait(EVENT_CHOICES[0], page)
         return "acted"
     if page == mlgg.vision.states.Page.ROUTE:
         if not quiet:
@@ -921,14 +920,12 @@ def _handle_page(
     if page == mlgg.vision.states.Page.HOME:
         if not quiet:
             print("  -> 底部「关卡」tab")
-        sess.click_norm(*TAB_STAGE)
-        time.sleep(1.8)
+        sess.click_and_wait(TAB_STAGE, page)
         return "acted"
     if page == mlgg.vision.states.Page.STAGE_MENU:
         if not quiet:
             print("  -> 迷宫探索入口")
-        sess.click_norm(*STAGE_MAZE_ENTRY)
-        time.sleep(2.5)
+        sess.click_and_wait(STAGE_MAZE_ENTRY, page)
         return "acted"
     if page == mlgg.vision.states.Page.MAZE_HOME:
         if not quiet:

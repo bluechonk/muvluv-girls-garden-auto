@@ -599,12 +599,10 @@ def classify(frame: Frame) -> tuple[Page, Features]:
     if has_close_x(frame):
         return Page.POPUP, f
 
-    # 4. 颜色强特征先定：这几页的特征不会和别的页重叠，
-    #    先返回能省掉一次 2 秒的 OCR。OCR 只留给真正需要读文字的分支页。
-    # VICTORY：顶部白底 + 右下粉色大字
-    if f.top_white > 0.35 and f.bottom_pink > 0.15:
-        return Page.VICTORY, f
-    # 调装：左侧 tab 色带多 + 右下完成钮 + 中央白色内容区
+    # 4. 只有「特征唯一」的页面才允许在 OCR 之前用颜色定案。
+    #    为省 2 秒 OCR 把不唯一的特征前置，等于拿准确率换性能——
+    #    实测 VICTORY 的颜色特征就同时被关卡准备页满足，前置后误判。
+    # 调装：左侧 tab 色带多（实测 10~15，首页只有 2~5）+ 完成钮 + 中央白
     if f.left_band >= 8 and f.finish_btn > 0.5 and f.center_white > 0.4:
         return Page.SHOP, f
     # 战斗：右上角 SKIP 的 UI 蓝。占比在 0.35~0.54 波动，只当快速通道
@@ -617,6 +615,13 @@ def classify(frame: Frame) -> tuple[Page, Features]:
     page = match_text_page(zones, light_page=f.top_dark_blue < 0.25)
     if page is not None:
         return page, f
+
+    # 文字定不下来时才用 VICTORY 的颜色特征。必须排在文字之后：
+    # 关卡准备、活动页等浅色页面同样满足「顶部白 + 右下粉」，
+    # 只有靠标题里的「关卡准备」才能分开。实测把这条前置会让
+    # 关卡准备页（top_white=0.78 / bottom_pink=0.27）被误判成 victory。
+    if f.top_white > 0.35 and f.bottom_pink > 0.15:
+        return Page.VICTORY, f
 
     # 5. 颜色兜底 —— 只在文字完全读不到时走到这里
     # 加载过场插画：整屏立绘，没有标题栏也没有导航栏
