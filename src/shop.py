@@ -494,6 +494,20 @@ class Shop:
         if final == 0:
             print("  龙宫矿已归零", flush=True)
             return True
+
+        # 区分「全部满级」和「额度受限」：前者是真的没东西可买，
+        # 后者只是今天买不了、明天还能买。
+        # 全部满级时剩余资源花不掉是游戏设计使然，不该判定为失败并停止循环——
+        # 实测采掘三项全 LvMAX 后，每次探索结束都会剩几十上百龙宫矿，
+        # 原来的实现每次都返回 False、退出码 3，循环根本跑不下去。
+        if all(m.filled for m in state.modules.values() if m.items):
+            print(
+                f"  所有模块均已满级，龙宫矿剩余 {final if final is not None else '未知'} "
+                "无法消耗（正常情况，继续探索）",
+                flush=True,
+            )
+            return True
+
         print(
             f"  警告：龙宫矿剩余 {final if final is not None else '未知'}，"
             "可能受购买额度或素材限制，请人工确认后再退出",
